@@ -3,6 +3,29 @@ import { Bot, Code2, FileCode2, Plus, Terminal, X } from 'lucide-react'
 import type { SessionIndicatorStatus } from '../lib/workspace-sessions'
 import { SessionStatusIndicator } from './SessionStatusIndicator'
 
+type TaskTab = {
+  id: string
+  title: string
+  status?: SessionIndicatorStatus
+  kind?: 'terminal' | 'session' | 'subagent' | 'diff'
+  detail?: string
+  closable?: boolean
+}
+
+const tabGroups = [
+  { id: 'main', label: '메인' },
+  { id: 'subagents', label: '서브' },
+  { id: 'files', label: '파일' },
+] as const
+
+type TabGroup = (typeof tabGroups)[number]['id']
+
+function tabGroup(kind: TaskTab['kind']): TabGroup {
+  if (kind === 'subagent') return 'subagents'
+  if (kind === 'diff') return 'files'
+  return 'main'
+}
+
 export function TaskTabs({
   tasks,
   selected,
@@ -10,7 +33,7 @@ export function TaskTabs({
   onAdd,
   onClose,
 }: {
-  tasks: { id: string; title: string; status?: SessionIndicatorStatus; kind?: 'terminal' | 'session' | 'subagent' | 'diff'; detail?: string; closable?: boolean }[]
+  tasks: TaskTab[]
   selected?: string
   onSelect: (id: string) => void
   onAdd: () => void
@@ -18,12 +41,25 @@ export function TaskTabs({
 }) {
   const list = useRef<HTMLDivElement>(null)
   const closing = useRef('')
+  const groupHistory = useRef(new Map<string, Partial<Record<TabGroup, string>>>())
+  const groups: Record<TabGroup, TaskTab[]> = { main: [], subagents: [], files: [] }
+  for (const task of tasks) groups[tabGroup(task.kind)].push(task)
+  const currentGroup = tabGroup(tasks.find((task) => task.id === selected)?.kind)
+  const visibleTabs = groups[currentGroup]
+  const selectedIndex = visibleTabs.findIndex((task) => task.id === selected)
+  const worktreeTabId = groups.main[0]?.id
+
+  useEffect(() => {
+    if (!worktreeTabId || !selected || selectedIndex < 0) return
+    const previous = groupHistory.current.get(worktreeTabId)
+    groupHistory.current.set(worktreeTabId, { ...previous, [currentGroup]: selected })
+  }, [worktreeTabId, currentGroup, selected, selectedIndex])
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({
       block: 'nearest',
       inline: 'nearest',
     })
-  }, [selected])
+  }, [selected, selectedIndex])
   useEffect(() => {
     if (!closing.current || tasks.some((task) => task.id === closing.current)) return
     closing.current = ''
@@ -31,13 +67,31 @@ export function TaskTabs({
   }, [tasks])
   return (
     <div className="agent-tabs-bar">
+      {worktreeTabId && <div className="agent-tab-groups" role="group" aria-label="탭 그룹">
+        {tabGroups.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={currentGroup === id}
+            disabled={!groups[id].length}
+            onClick={() => {
+              if (id === currentGroup) return
+              const recentId = groupHistory.current.get(worktreeTabId)?.[id]
+              const next = groups[id].find((tab) => tab.id === recentId) ?? groups[id][0]
+              if (next) onSelect(next.id)
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>}
       <div
         className="agent-tabs"
         role="tablist"
         aria-label="작업 탭"
         ref={list}
       >
-        {tasks.map((task, index) => (
+        {visibleTabs.map((task, index) => (
           <div className={`agent-tab-item${task.kind === 'diff' || task.kind === 'subagent' ? ' with-close-slot' : ''}`} key={task.id}>
           <button
             role="tab"
@@ -53,17 +107,17 @@ export function TaskTabs({
             onKeyDown={(event) => {
               const next =
                 event.key === 'ArrowRight'
-                  ? (index + 1) % tasks.length
+                  ? (index + 1) % visibleTabs.length
                   : event.key === 'ArrowLeft'
-                    ? (index - 1 + tasks.length) % tasks.length
+                    ? (index - 1 + visibleTabs.length) % visibleTabs.length
                     : event.key === 'Home'
                       ? 0
                       : event.key === 'End'
-                        ? tasks.length - 1
+                        ? visibleTabs.length - 1
                         : -1
               if (next < 0) return
               event.preventDefault()
-              onSelect(tasks[next].id)
+              onSelect(visibleTabs[next].id)
               list.current
                 ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
                 [next]?.focus()

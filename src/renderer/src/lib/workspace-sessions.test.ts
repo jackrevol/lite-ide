@@ -41,6 +41,24 @@ test('선택한 Worktree의 부모·서브에이전트 세션만 탭에 표시�
   assert.deepEqual(workspaceSessions(sessions, '', 'darwin'), [])
 })
 
+test('서브에이전트 탭은 작업 중, 질문 대기, 나머지 순으로 표시하고 같은 그룹의 순서를 유지한다', () => {
+  const workspace = '/trees/one'
+  const child = (id: string, status: AgentSession['status']): AgentSession =>
+    ({ ...session(id, workspace, 'parent'), status })
+  const agents: AgentSession[] = [
+    child('a-finished', 'completed'),
+    child('z-running', 'running'),
+    { ...child('b-offline', 'running'), observationError: '연결 실패' },
+    child('m-waiting', 'waiting'),
+    { ...child('r-running', 'running'), updatedAt: 100 },
+    { ...child('q-request', 'running'), requests: [{ id: 'q', kind: 'questions', title: '확인', detail: '' }] },
+    session('z-parent', workspace),
+  ]
+  assert.deepEqual(workspaceSessions(agents, workspace, 'darwin').map(({ id }) => id), [
+    'z-parent', 'r-running', 'z-running', 'm-waiting', 'q-request', 'a-finished', 'b-offline',
+  ])
+})
+
 test('Windows 경로 구분자·대소문자만 정규화하며 접두사가 같은 다른 Worktree는 제외한다', () => {
   assert.equal(sameWorkspace('C:\\Trees\\One', 'c:/trees/one/', 'win32'), true)
   assert.equal(sameWorkspace('/trees/One', '/trees/one', 'darwin'), false)

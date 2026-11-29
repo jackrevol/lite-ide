@@ -73,6 +73,8 @@ const snapshot = (id) =>
 async function readyTerminal() {
   await page.locator('.terminal-host[data-terminal-ready="true"]:visible').waitFor()
 }
+const tabGroup = (name) => page.getByRole('group', { name: '탭 그룹', exact: true })
+  .getByRole('button', { name, exact: true })
 async function terminalText() {
   return page.locator('.xterm-accessibility-tree:visible').innerText()
 }
@@ -827,10 +829,12 @@ try {
   assert.equal(await secondDot.getAttribute('aria-label'), '질문 대기 중')
   await windowWrite(second.id, '\r')
   await until(async () => await secondDot.getAttribute('aria-label') === '작업 중', '답변 제출 후 상태 복원')
+  await tabGroup('서브').click()
   await workTabs.getByRole('tab', { name: /검증 서브에이전트/ }).click()
   await page.getByText('서브에이전트 실행 결과', { exact: true }).waitFor()
   assert.equal(await page.getByText('서브에이전트 작업 설명', { exact: true }).count(), 1)
   assert.equal(await workTabs.getByRole('tab', { name: /다른 워크트리 세션/ }).count(), 0)
+  assert.equal(await workTabs.getByRole('tab', { name: first.name, exact: true }).count(), 0)
   assert.equal(await page.getByLabel('세션 추가 지시').count(), 0)
   await checkQuestionDraft(first, second)
   // OS 토스트를 띄우지 않고 같은 클릭 이벤트로 작업·세션 선택을 검증합니다.
@@ -935,14 +939,14 @@ try {
   }, { workspace: first.path, taskId: first.id })
   await page.locator('.agent-panel .main-diff').waitFor({ state: 'hidden' })
   await readyTerminal()
-  await page.getByRole('tab', { name: 'dirty.txt', exact: true }).click()
+  await tabGroup('파일').click()
   await page.getByText('+보호할 파일', { exact: false }).waitFor()
   await app.evaluate(({ BrowserWindow }, target) => {
     BrowserWindow.getAllWindows()[0].webContents.send('notifications:click', target)
   }, { workspace: first.path, sessionId: 'ui-session' })
   await page.locator('.agent-panel .main-diff').waitFor({ state: 'hidden' })
   await page.getByText('실제 세션 본문 표시', { exact: true }).waitFor()
-  await page.getByRole('tab', { name: 'dirty.txt', exact: true }).click()
+  await tabGroup('파일').click()
   await page.getByText('+보호할 파일', { exact: false }).waitFor()
   await mkdir(join(first.path, 'src', 'nested'), { recursive: true })
   await writeFile(join(first.path, 'src', 'nested', '한글.ts'), '중첩 변경 파일\n', 'utf8')
@@ -1010,13 +1014,17 @@ try {
   await page.getByText('+다른 Worktree 파일', { exact: false }).waitFor()
   assert.equal(await page.getByRole('tab', { name: 'dirty.txt', exact: true }).count(), 1)
   await page.locator('.task-row').and(page.getByTitle(first.path, { exact: true })).click()
+  await tabGroup('파일').click()
+  assert.equal(await page.getByRole('tab', { name: '한글.ts', exact: true }).getAttribute('aria-selected'), 'true')
   await page.getByRole('tab', { name: 'dirty.txt', exact: true }).click()
   await page.getByText('+보호할 파일', { exact: false }).waitFor()
   await page.getByRole('button', { name: '변경 내용 닫기', exact: true }).click()
   await readyTerminal()
   assert.equal((await snapshot(first.id)).generation, shellGeneration)
+  await tabGroup('파일').click()
   await page.getByLabel('한글.ts 탭 닫기', { exact: true }).click()
   await page.locator('.task-row').and(page.getByTitle(second.path, { exact: true })).click()
+  await tabGroup('파일').click()
   await page.getByLabel('dirty.txt 탭 닫기', { exact: true }).click()
   await page.locator('.task-row').and(page.getByTitle(first.path, { exact: true })).click()
   await rm(join(second.path, 'dirty.txt'))
@@ -1613,6 +1621,7 @@ async function checkRepositoryTree(first, second) {
     git('branch', '-D', 'graph/remote-only')
     for (const branch of locatorBranches) git('branch', '-D', branch)
     git('remote', 'remove', 'graph')
+    await tabGroup('파일').click()
     await page.getByRole('tab', { name: '한글.ts', exact: true }).click()
   }
 }
@@ -1729,6 +1738,7 @@ async function checkPeriodicTabs() {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(960, 600))
   await readyTerminal()
   const childTab = page.getByRole('tab', { name: '서브 · 완료한 현재 검증 담당', exact: true })
+  await tabGroup('서브').click()
   await childTab.waitFor()
   await childTab.click()
   await until(async () => childTab.locator('.session-indicator.completed').count(), '완료한 자식 탭 초기 관찰')
@@ -1748,7 +1758,7 @@ async function checkPeriodicTabs() {
       Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       const list = document.querySelector('[role="tablist"][aria-label="작업 탭"]')
-      list.style.maxWidth = '280px'
+      list.style.maxWidth = '130px'
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       const read = () => ({
         scrollLeft: list.scrollLeft, width: list.clientWidth, height: list.clientHeight, scrollWidth: list.scrollWidth,
@@ -1796,8 +1806,9 @@ async function checkPeriodicTabs() {
     await until(async () => (await tasks())[0].dismissedSubagentTabs?.[child.id] === child.turnId, '닫은 탭 저장')
     const pollCount = await app.evaluate(() => globalThis.periodicSessionCalls)
     await until(() => app.evaluate((_, count) => globalThis.periodicSessionCalls > count, pollCount), '탭을 닫은 뒤 주기 조회')
-    assert.equal(await childTab.count(), 0)
+    assert.equal(await tabGroup('서브').isDisabled(), true)
     await publishSession({ ...child, status: 'running', turnId: 'followup-polling-turn', updatedAt: Date.now() })
+    await tabGroup('서브').click()
     await childTab.waitFor()
     assert.equal(await closeChild.count(), 0)
     await until(async () => !(await tasks())[0].dismissedSubagentTabs?.[child.id], '후속 작업 시 닫은 탭 기록 해제')
@@ -1806,6 +1817,7 @@ async function checkPeriodicTabs() {
     await publishSession({ id: 'old-completed-session', workspace: task.path, title: '15일 전 종료 세션',
       status: 'completed', finishedAt, updatedAt: Date.now(), requests: [], messages: [] })
     const oldTab = page.getByRole('tab', { name: '세션 · 15일 전 종료 세션', exact: true })
+    await tabGroup('메인').click()
     const saveRetention = async (days) => {
       await page.getByRole('button', { name: '설정', exact: true }).click()
       const settings = page.getByRole('dialog', { name: '설정', exact: true })
@@ -1822,8 +1834,27 @@ async function checkPeriodicTabs() {
     await oldTab.waitFor()
     await saveRetention(14)
     await oldTab.waitFor({ state: 'detached' })
+    await tabGroup('서브').click()
     await childTab.waitFor()
     console.log('세션 탭 정리 검증 통과: 완료 탭 수동 닫기, 조회 후 유지, 후속 작업에서 재표시, 설정 기간에 따른 자동 정리.')
+
+    const active = { ...child, id: 'z-sort-active', nickname: '정렬 실행', status: 'running', updatedAt: Date.now() }
+    const waiting = { ...active, id: 'm-sort-waiting', nickname: '정렬 대기', status: 'waiting' }
+    const ended = { ...active, id: 'a-sort-ended', nickname: '정렬 완료', status: 'completed' }
+    for (const session of [ended, waiting, active]) await publishSession(session)
+    const sortTabs = page.getByRole('tablist', { name: '작업 탭' }).getByRole('tab', { name: /^서브 · 정렬/ })
+    const labels = () => sortTabs.evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('aria-label')))
+    const activeTab = sortTabs.filter({ hasText: '정렬 실행' })
+    await activeTab.click()
+    assert.deepEqual(await labels(), ['서브 · 정렬 실행', '서브 · 정렬 대기', '서브 · 정렬 완료'])
+    await publishSession({ ...active, status: 'completed' })
+    await until(async () => (await labels()).join('|') === '서브 · 정렬 대기|서브 · 정렬 완료|서브 · 정렬 실행', '상태가 바뀐 서브 탭 재정렬')
+    assert.equal(await activeTab.getAttribute('aria-selected'), 'true')
+    await tabGroup('메인').click()
+    assert.equal(await sortTabs.count(), 0)
+    await tabGroup('서브').click()
+    assert.equal(await activeTab.getAttribute('aria-selected'), 'true')
+    console.log('탭 그룹 검증 통과: 메인·서브·파일 전환, 실행 우선 정렬과 탭 선택 복원.')
   } finally {
     await page.evaluate(() => {
       clearInterval(globalThis.periodicTabTimer)
@@ -2118,6 +2149,7 @@ async function checkQuestionDraft(first, second) {
         questions: [{ id: 'q', question: '초안 보존 질문' }] }], updatedAt: Date.now(), canAcceptDirectInput: false,
     })
   }, first.path)
+  await tabGroup('메인').click()
   const tabs = page.getByRole('tablist', { name: '작업 탭' })
   await tabs.getByRole('tab', { name: /관찰 세션/ }).click()
   await page.getByLabel('초안 보존 질문').fill('탭을 이동해도 유지할 답변')

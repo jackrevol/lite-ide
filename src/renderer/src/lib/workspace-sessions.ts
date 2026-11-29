@@ -19,6 +19,8 @@ export interface SessionIndicatorStatus {
   detail?: string
 }
 
+const subagentTabPriority = { running: 0, waiting: 1, completed: 2, disconnected: 2 }
+
 export function agentSessionStatus(session: AgentSession): SessionIndicatorStatus {
   if (session.observationError)
     return { state: 'disconnected', label: '연결 안 됨', detail: `세션 상태 확인 실패: ${session.observationError}` }
@@ -73,9 +75,13 @@ export function workspaceSessions(
   return sessions
     .filter((session) => sameWorkspace(session.workspace, workspace, platform))
     .sort((a, b) => {
-      // 부모 세션을 먼저 배치하고 갱신 중에도 탭의 순서를 유지합니다.
       if (!!a.parentSessionId !== !!b.parentSessionId)
         return a.parentSessionId ? 1 : -1
+      if (a.parentSessionId) {
+        const priority = subagentTabPriority[agentSessionStatus(a).state] - subagentTabPriority[agentSessionStatus(b).state]
+        if (priority) return priority
+      }
+      // 같은 우선순위에서는 세션 갱신이나 이름 변경으로 순서가 바뀌지 않습니다.
       return a.id.localeCompare(b.id)
     })
 }
