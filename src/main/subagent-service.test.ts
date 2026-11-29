@@ -845,14 +845,15 @@ test('CLI Working/Worked는 일반 active나 같은 updatedAt 캐시보다 현�
   assert.equal(observed.status, 'completed')
 })
 
-test('부모 작업이 끝난 뒤 내려간 서브에이전트는 같은 턴의 시작 로그만 남아도 중단으로 표시한다', async (t) => {
+test('부모가 후속 작업 중이어도 서브에이전트는 자신의 종료 턴으로 상태를 표시한다', async (t) => {
   const { service } = await setup(t)
   const workspace = (await service.all())[0].workspace
   const path = join(workspace, 'child-rollout.jsonl')
   const timestamp = '2026-11-14T12:00:00Z'
-  await writeFile(path, JSON.stringify({
-    timestamp, type: 'event_msg', payload: { type: 'task_started', turn_id: 'child-turn' },
-  }) + '\n', 'utf8')
+  const startLog = (turnId: string) => JSON.stringify({
+    timestamp, type: 'event_msg', payload: { type: 'task_started', turn_id: turnId },
+  }) + '\n'
+  await writeFile(path, startLog('child-turn'), 'utf8')
   const parent = {
     id: 'done-parent', cwd: workspace, status: { type: 'idle' },
     turns: [{ id: 'parent-turn', status: 'completed', items: [] }],
@@ -871,14 +872,24 @@ test('부모 작업이 끝난 뒤 내려간 서브에이전트는 같은 턴의 
   assert.equal(observed.turnId, 'child-turn')
 
   parent.status.type = 'active'
-  parent.turns[0].status = 'inProgress'
+  parent.turns.push({ id: 'parent-followup', status: 'inProgress', items: [] })
+  await service.observeWorkspace(workspace)
+  assert.equal(observed.status, 'interrupted')
+  assert.equal((await service.all()).find((session) => session.threadId === parent.id)!.status, 'running')
+
+  child.status.type = 'idle'
+  child.turns[0].status = 'completed'
+  await service.observeWorkspace(workspace)
+  assert.equal(observed.status, 'completed')
+
+  // 서버에 아직 없는 새 턴의 시작 로그와 실제 실행 중인 턴은 계속 반영합니다.
+  await appendFile(path, startLog('child-followup'), 'utf8')
   await service.observeWorkspace(workspace)
   assert.equal(observed.status, 'running')
+  assert.equal(observed.turnId, 'child-followup')
 
-  parent.status.type = 'idle'
-  parent.turns[0].status = 'completed'
   child.status.type = 'active'
-  child.turns[0].status = 'inProgress'
+  child.turns.push({ id: 'child-followup', status: 'inProgress', items: [] })
   await service.observeWorkspace(workspace)
   assert.equal(observed.status, 'running')
 })

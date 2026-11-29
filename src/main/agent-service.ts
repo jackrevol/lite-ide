@@ -892,14 +892,10 @@ export class AgentService {
       if (session.turnId === previousTurnId)
         session.turnId = string(lastTurn.id) || session.turnId
       if (unchanged) {
+        const finishedTurn = ['completed', 'interrupted', 'failed'].includes(string(lastTurn.status))
         session.turnId = string(lastTurn.id) || session.turnId
         if (lastTurn.status === 'inProgress') session.status = 'running'
-        else if (
-          ['completed', 'interrupted', 'failed'].includes(
-            string(lastTurn.status),
-          )
-        )
-          session.status = lastTurn.status as AgentSession['status']
+        else if (finishedTurn) session.status = lastTurn.status as AgentSession['status']
         if (lastTurn.status)
           session.error = string(record(lastTurn.error).message) || undefined
         this.applyThreadStatus(session, record(thread.status))
@@ -907,8 +903,7 @@ export class AgentService {
         const waiting = session.requests.length || list(threadStatus.activeFlags).some((flag) =>
           flag === 'waitingOnApproval' || flag === 'waitingOnUserInput')
         // 연결된 스레드의 active가 완료된 턴(Worked)을 실행 중으로 되돌리지 않게 합니다.
-        if (this.externalThreads.has(session.threadId!) && !waiting &&
-          ['completed', 'interrupted', 'failed'].includes(string(lastTurn.status)))
+        if (this.externalThreads.has(session.threadId!) && !waiting && finishedTurn)
           session.status = lastTurn.status as AgentSession['status']
         // CLI의 Working/Worked를 기록한 원본 이벤트는 같은 턴의 일반 active보다 우선합니다.
         const rolloutOlderTurn = rollout?.turnId && list(thread.turns).slice(0, -1)
@@ -918,11 +913,11 @@ export class AgentService {
           typeof thread.updatedAt !== 'number' ||
           (rollout.updatedAt ?? 0) >= thread.updatedAt * 1000
         )
-        const parent = session.parentSessionId ? this.sessions.get(session.parentSessionId) : undefined
-        // 부모 작업이 끝난 뒤 내려간 자식의 같은 턴은 종료 이벤트가 없어도 서버의 중단 상태를 따릅니다.
-        const stoppedSubagent = parent && isFinishedSession(parent) && threadStatus.type === 'notLoaded' &&
-          lastTurn.status === 'interrupted' && !!lastTurn.id && rollout?.turnId === lastTurn.id
-        if (rolloutCurrent && rollout.status && (rollout.status !== 'running' || (!waiting && !stoppedSubagent))) {
+        // 유휴 또는 내려간 자식 스레드는 같은 종료 턴의 과거 시작 로그로 다시 실행 중이 되지 않습니다.
+        const staleSubagentStart = session.parentSessionId && finishedTurn &&
+          (threadStatus.type === 'idle' || threadStatus.type === 'notLoaded') &&
+          !!lastTurn.id && rollout?.turnId === lastTurn.id
+        if (rolloutCurrent && rollout.status && (rollout.status !== 'running' || (!waiting && !staleSubagentStart))) {
           session.status = rollout.status
           session.turnId = rollout.turnId || session.turnId
         }
