@@ -243,8 +243,11 @@ export function App() {
         : { ...terminal, running: false, exitCode: event.exitCode } }
     })
   }), [])
+  const activeSessions = Object.values(sessions).filter((session) =>
+    session.threadId && !session.closed && (session.status === 'running' || session.status === 'waiting'))
   const observedWorkspaces = JSON.stringify(visibleTasks.filter((task) =>
-    task.id === current?.id || (terminals[task.id]?.running && terminals[task.id]?.kind === 'codex'),
+    task.id === current?.id || (terminals[task.id]?.running && terminals[task.id]?.kind === 'codex') ||
+    activeSessions.some((session) => samePath(session.workspace, task.path)),
   ).map((task) => task.path))
   useEffect(() => {
     if (!ready) return
@@ -1097,7 +1100,7 @@ export function App() {
                       200 / {repository.totalChanges}개 표시
                     </p>
                   )}
-                  {current && repository.totalIgnored > 0 && <IgnoredFiles key={current.path} files={repository.ignored} total={repository.totalIgnored} workspace={current.path} query={fileQuery} selected={selectedFile} onSelect={openDiff} refresh={refresh} />}
+                  {current && repository.totalIgnored > 0 && <IgnoredFiles key={current.path} files={repository.ignored} total={repository.totalIgnored} workspace={current.path} query={fileQuery} selected={selectedFile} onSelect={openDiff} onError={(cause) => setError(errorText(cause))} refresh={refresh} />}
                 </div>
                 <footer className="changes-footer">
                   <span

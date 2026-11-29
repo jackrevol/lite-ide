@@ -918,7 +918,11 @@ export class AgentService {
           typeof thread.updatedAt !== 'number' ||
           (rollout.updatedAt ?? 0) >= thread.updatedAt * 1000
         )
-        if (rolloutCurrent && rollout.status && (!waiting || rollout.status !== 'running')) {
+        const parent = session.parentSessionId ? this.sessions.get(session.parentSessionId) : undefined
+        // 부모 작업이 끝난 뒤 내려간 자식의 같은 턴은 종료 이벤트가 없어도 서버의 중단 상태를 따릅니다.
+        const stoppedSubagent = parent && isFinishedSession(parent) && threadStatus.type === 'notLoaded' &&
+          lastTurn.status === 'interrupted' && !!lastTurn.id && rollout?.turnId === lastTurn.id
+        if (rolloutCurrent && rollout.status && (rollout.status !== 'running' || (!waiting && !stoppedSubagent))) {
           session.status = rollout.status
           session.turnId = rollout.turnId || session.turnId
         }

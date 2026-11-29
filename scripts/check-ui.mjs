@@ -75,6 +75,24 @@ async function readyTerminal() {
 }
 const tabGroup = (name) => page.getByRole('group', { name: '탭 그룹', exact: true })
   .getByRole('button', { name, exact: true })
+const revealMenuLabel = process.platform === 'darwin' ? 'Finder에서 보기' : '파일 탐색기에서 보기'
+async function withFileActionSpy(run) {
+  await app.evaluate(({ shell }) => {
+    globalThis.originalFileActions = { openPath: shell.openPath, showItemInFolder: shell.showItemInFolder }
+    globalThis.fileActions = []
+    shell.openPath = async (path) => { globalThis.fileActions.push(['open', path]); return '' }
+    shell.showItemInFolder = (path) => { globalThis.fileActions.push(['reveal', path]) }
+  })
+  try {
+    await run(() => app.evaluate(() => globalThis.fileActions))
+  } finally {
+    await app.evaluate(({ shell }) => {
+      Object.assign(shell, globalThis.originalFileActions)
+      delete globalThis.originalFileActions
+      delete globalThis.fileActions
+    })
+  }
+}
 async function terminalText() {
   return page.locator('.xterm-accessibility-tree:visible').innerText()
 }
@@ -955,26 +973,17 @@ try {
   const nested = page.getByRole('treeitem', { name: 'src/nested/한글.ts', exact: true })
   await nested.waitFor()
   const fileMenu = page.getByRole('menu', { name: '변경 파일 동작', exact: true })
-  const revealFile = fileMenu.getByRole('menuitem', {
-    name: process.platform === 'darwin' ? 'Finder에서 보기' : '파일 탐색기에서 보기',
-    exact: true,
-  })
-  await app.evaluate(({ shell }) => {
-    globalThis.originalFileActions = { openPath: shell.openPath, showItemInFolder: shell.showItemInFolder }
-    globalThis.fileActions = []
-    shell.openPath = async (path) => { globalThis.fileActions.push(['open', path]); return '' }
-    shell.showItemInFolder = (path) => { globalThis.fileActions.push(['reveal', path]) }
-  })
-  try {
+  const revealFile = fileMenu.getByRole('menuitem', { name: revealMenuLabel, exact: true })
+  await withFileActionSpy(async (fileActions) => {
     const filePath = join(first.path, 'src', 'nested', '한글.ts')
     await nested.click({ button: 'right' })
     await revealFile.click()
-    await until(async () => (await app.evaluate(() => globalThis.fileActions)).length === 1, '변경 파일 위치 열기')
+    await until(async () => (await fileActions()).length === 1, '변경 파일 위치 열기')
     await nested.focus()
     await nested.press('Shift+F10')
     await fileMenu.getByRole('menuitem', { name: '파일 열기', exact: true }).click()
-    await until(async () => (await app.evaluate(() => globalThis.fileActions)).length === 2, '변경 파일 열기')
-    assert.deepEqual(await app.evaluate(() => globalThis.fileActions), [['reveal', filePath], ['open', filePath]])
+    await until(async () => (await fileActions()).length === 2, '변경 파일 열기')
+    assert.deepEqual(await fileActions(), [['reveal', filePath], ['open', filePath]])
     assert.equal(await page.getByRole('tab', { name: 'dirty.txt', exact: true }).getAttribute('aria-selected'), 'true')
 
     const fileAction = (path, action) => page.evaluate(({ workspace, path, action }) =>
@@ -983,14 +992,8 @@ try {
     await assert.rejects(fileAction('../outside.txt', 'reveal'), /프로젝트 내부/)
     await assert.rejects(fileAction('.git', 'open'), /프로젝트 내부/)
     await fileAction('src/nested/removed/subdir/file.ts', 'reveal')
-    assert.deepEqual(await app.evaluate(() => globalThis.fileActions.at(-1)), ['open', join(first.path, 'src', 'nested')])
-  } finally {
-    await app.evaluate(({ shell }) => {
-      Object.assign(shell, globalThis.originalFileActions)
-      delete globalThis.originalFileActions
-      delete globalThis.fileActions
-    })
-  }
+    assert.deepEqual((await fileActions()).at(-1), ['open', join(first.path, 'src', 'nested')])
+  })
   await folder.click()
   assert.equal(await folder.getAttribute('aria-expanded'), 'false')
   assert.equal(await nested.count(), 0)
@@ -1529,9 +1532,30 @@ async function checkRepositoryTree(first, second) {
   try {
     await page.getByRole('button', { name: '변경 사항 새로고침', exact: true }).click()
     const ignored = page.locator('.changes-panel').getByRole('region', { name: 'Git 무시 파일', exact: true })
-    await ignored.getByRole('button', { name: 'ignored-ui/', exact: true }).click()
-    await ignored.getByRole('button', { name: 'ignored-ui/nested/', exact: true }).click()
-    await ignored.getByRole('button', { name: ignoredPath, exact: true }).click()
+    const folder = ignored.getByRole('button', { name: 'ignored-ui/', exact: true })
+    const nested = ignored.getByRole('button', { name: 'ignored-ui/nested/', exact: true })
+    const file = ignored.getByRole('button', { name: ignoredPath, exact: true })
+    const menu = page.getByRole('menu', { name: '무시된 항목 동작', exact: true })
+    await withFileActionSpy(async (fileActions) => {
+      await folder.click({ button: 'right' })
+      await menu.getByRole('menuitem', { name: '폴더 열기', exact: true }).click()
+      await until(async () => (await fileActions()).length === 1, '무시된 폴더 열기')
+      assert.equal(await folder.getAttribute('aria-expanded'), 'false')
+      await folder.click()
+      await nested.click({ button: 'right' })
+      await menu.getByRole('menuitem', { name: revealMenuLabel, exact: true }).click()
+      await until(async () => (await fileActions()).length === 2, '무시된 하위 폴더 위치 보기')
+      await nested.click()
+      await file.press('Shift+F10')
+      await menu.getByRole('menuitem', { name: '파일 열기', exact: true }).click()
+      await until(async () => (await fileActions()).length === 3, '무시된 하위 파일 열기')
+      assert.deepEqual(await fileActions(), [
+        ['open', join(first.path, 'ignored-ui')],
+        ['reveal', join(first.path, 'ignored-ui', 'nested')],
+        ['open', join(first.path, ignoredPath)],
+      ])
+    })
+    await file.click()
     await page.locator('.agent-panel .main-diff').getByText('+IGNORED_UI_CONTENT', { exact: false }).waitFor()
     await page.getByRole('button', { name: '변경 내용 닫기', exact: true }).click()
     await readyTerminal()
@@ -1747,6 +1771,11 @@ async function checkPeriodicTabs() {
     globalThis.periodicSessionCalls = 0
     ipcMain.removeHandler('codex:sessions')
     ipcMain.handle('codex:sessions', async (event, ...args) => {
+      const background = globalThis.periodicBackgroundSession
+      if (background && args[0] === background.workspace) {
+        globalThis.periodicBackgroundObserved = true
+        return [{ ...background, status: 'completed', updatedAt: background.updatedAt + 1 }]
+      }
       const result = await globalThis.periodicSessionsHandler(event, ...args)
       if (args[0]) globalThis.periodicSessionCalls++
       return result
@@ -1855,6 +1884,15 @@ async function checkPeriodicTabs() {
     await tabGroup('서브').click()
     assert.equal(await activeTab.getAttribute('aria-selected'), 'true')
     console.log('탭 그룹 검증 통과: 메인·서브·파일 전환, 실행 우선 정렬과 탭 선택 복원.')
+
+    const background = (await tasks()).find((item) => item.id !== task.id)
+    assert.ok(background)
+    assert.equal(!!(await snapshot(background.id))?.running, false)
+    const backgroundSession = { ...child, id: 'background-subagent', threadId: 'background-subagent-thread',
+      workspace: background.path, status: 'running', updatedAt: Date.now() }
+    await app.evaluate((_, session) => { globalThis.periodicBackgroundSession = session }, backgroundSession)
+    await publishSession(backgroundSession)
+    await until(() => app.evaluate(() => globalThis.periodicBackgroundObserved), '터미널 없는 백그라운드 작업의 활성 서브에이전트 조회')
   } finally {
     await page.evaluate(() => {
       clearInterval(globalThis.periodicTabTimer)
@@ -1862,7 +1900,13 @@ async function checkPeriodicTabs() {
       if (globalThis.originalHidden) Object.defineProperty(document, 'hidden', globalThis.originalHidden)
       else delete document.hidden
     })
-    await app.evaluate(({ ipcMain }) => { ipcMain.removeHandler('codex:sessions'); ipcMain.handle('codex:sessions', globalThis.periodicSessionsHandler); delete globalThis.periodicSessionsHandler })
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('codex:sessions')
+      ipcMain.handle('codex:sessions', globalThis.periodicSessionsHandler)
+      delete globalThis.periodicSessionsHandler
+      delete globalThis.periodicBackgroundSession
+      delete globalThis.periodicBackgroundObserved
+    })
   }
 }
 

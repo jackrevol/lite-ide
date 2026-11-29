@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, FileCode2, Folder, FolderOpen } from 'lucide-react'
 import type { ChangedFile, IgnoredDirectory } from '../../../shared/types'
+import { WorktreeEntryMenu } from './WorktreeEntryMenu'
 
-interface IgnoredFilesProps {
-  files: ChangedFile[]
-  total: number
+interface IgnoredEntryProps {
   workspace: string
   query: string
   selected: string
@@ -12,7 +11,7 @@ interface IgnoredFilesProps {
   refresh: number
 }
 
-function IgnoredEntry({ file, depth, ...props }: Omit<IgnoredFilesProps, 'files' | 'total'> & { file: ChangedFile; depth: number }) {
+function IgnoredEntry({ file, depth, ...props }: IgnoredEntryProps & { file: ChangedFile; depth: number }) {
   const [expanded, setExpanded] = useState(false)
   const [pages, setPages] = useState(1)
   const [listing, setListing] = useState<IgnoredDirectory | null>(null)
@@ -41,6 +40,7 @@ function IgnoredEntry({ file, depth, ...props }: Omit<IgnoredFilesProps, 'files'
   return <li>
     <button className={`file-row ignored-row ${!directory && props.selected === file.path ? 'selected' : ''}`}
       style={{ paddingLeft: 12 + depth * 15 }} title={file.path} aria-label={file.path}
+      data-worktree-entry-path={file.path} aria-haspopup="menu"
       aria-expanded={directory ? expanded : undefined}
       onClick={() => directory ? setExpanded((value) => !value) : props.onSelect(file.path)}>
       {directory ? <>{expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{expanded ? <FolderOpen size={14} /> : <Folder size={14} />}</> : <><span className="tree-chevron" /><FileCode2 size={14} /></>}
@@ -56,11 +56,18 @@ function IgnoredEntry({ file, depth, ...props }: Omit<IgnoredFilesProps, 'files'
   </li>
 }
 
-export function IgnoredFiles({ files, total, ...props }: IgnoredFilesProps) {
+export function IgnoredFiles({ files, total, onError, ...props }: IgnoredEntryProps & {
+  files: ChangedFile[]
+  total: number
+  onError: (cause: unknown) => void
+}) {
   return <section className="ignored-files" aria-label="Git 무시 파일">
     <h3>무시된 파일·폴더 <span className="count">{total}</span></h3>
     <p className="ignored-note">Git 비교 기준이 없어 파일 전체를 표시합니다. 폴더는 펼칠 때 읽으며, 검색은 읽은 경로에 적용됩니다.</p>
-    <ul className="file-tree">{files.map((file) => <IgnoredEntry key={file.path} {...props} file={file} depth={0} />)}</ul>
+    <WorktreeEntryMenu workspace={props.workspace} label="무시된 항목 동작" onError={onError}
+      list={<ul className="file-tree" />}>
+      {files.map((file) => <IgnoredEntry key={file.path} {...props} file={file} depth={0} />)}
+    </WorktreeEntryMenu>
     {total > files.length && <p className="file-limit">{files.length} / {total}개 항목 표시</p>}
   </section>
 }

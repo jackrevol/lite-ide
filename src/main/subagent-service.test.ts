@@ -845,6 +845,44 @@ test('CLI Working/Worked는 일반 active나 같은 updatedAt 캐시보다 현�
   assert.equal(observed.status, 'completed')
 })
 
+test('부모 작업이 끝난 뒤 내려간 서브에이전트는 같은 턴의 시작 로그만 남아도 중단으로 표시한다', async (t) => {
+  const { service } = await setup(t)
+  const workspace = (await service.all())[0].workspace
+  const path = join(workspace, 'child-rollout.jsonl')
+  const timestamp = '2026-11-14T12:00:00Z'
+  await writeFile(path, JSON.stringify({
+    timestamp, type: 'event_msg', payload: { type: 'task_started', turn_id: 'child-turn' },
+  }) + '\n', 'utf8')
+  const parent = {
+    id: 'done-parent', cwd: workspace, status: { type: 'idle' },
+    turns: [{ id: 'parent-turn', status: 'completed', items: [] }],
+  }
+  const child = {
+    id: 'stopped-child', parentThreadId: parent.id, cwd: workspace, path,
+    status: { type: 'notLoaded' },
+    turns: [{ id: 'child-turn', status: 'interrupted', items: [] }],
+  }
+  service.client.request = async <T>(method: string, params: Record<string, unknown>) =>
+    (method === 'thread/read' ? { thread: params.threadId === child.id ? child : parent }
+      : { data: params.ancestorThreadId ? [child] : [parent] }) as T
+  await service.observeWorkspace(workspace)
+  const observed = (await service.all()).find((session) => session.threadId === child.id)!
+  assert.equal(observed.status, 'interrupted')
+  assert.equal(observed.turnId, 'child-turn')
+
+  parent.status.type = 'active'
+  parent.turns[0].status = 'inProgress'
+  await service.observeWorkspace(workspace)
+  assert.equal(observed.status, 'running')
+
+  parent.status.type = 'idle'
+  parent.turns[0].status = 'completed'
+  child.status.type = 'active'
+  child.turns[0].status = 'inProgress'
+  await service.observeWorkspace(workspace)
+  assert.equal(observed.status, 'running')
+})
+
 test('CLI 관측의 활성 상태와 조회 중 작업은 Worktree 삭제를 차단하지 않는다', async (t) => {
   const { service } = await setup(t)
   const workspace = (await service.all())[0].workspace
