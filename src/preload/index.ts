@@ -96,6 +96,7 @@ const api: DesktopApi = {
   refreshRepositoryRemotes: (path) => ipcRenderer.invoke('repository:fetch', path),
   readIgnoredDirectory: (workspace, path, offset) => ipcRenderer.invoke('repository:ignored-directory', workspace, path, offset),
   readDiff: (path, file) => ipcRenderer.invoke('repository:diff', path, file),
+  performFileAction: (workspace, path, action) => ipcRenderer.invoke('repository:file-action', workspace, path, action),
   codexStatus: () => ipcRenderer.invoke('codex:status'),
   codexUsage: () => ipcRenderer.invoke('codex:usage'),
   onCodexUsageChanged: (listener) => {

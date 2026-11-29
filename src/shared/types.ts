@@ -107,6 +107,8 @@ export interface ChangedFile {
   status: string
 }
 
+export type WorktreeFileAction = 'open' | 'reveal'
+
 export interface RepositorySnapshot {
   isGitRepository: boolean
   worktrees: Worktree[]
@@ -218,6 +220,7 @@ export interface DesktopApi {
     target: string,
   ): Promise<WorktreeDeletionPreview>
   readDiff(projectPath: string, filePath: string): Promise<string>
+  performFileAction(workspace: string, path: string, action: WorktreeFileAction): Promise<void>
   codexStatus(): Promise<CodexStatus>
   codexUsage(): Promise<CodexUsage>
   onCodexUsageChanged(listener: () => void): () => void

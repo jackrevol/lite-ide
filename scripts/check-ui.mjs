@@ -950,6 +950,43 @@ try {
   const folder = page.getByRole('treeitem', { name: 'src', exact: true })
   const nested = page.getByRole('treeitem', { name: 'src/nested/한글.ts', exact: true })
   await nested.waitFor()
+  const fileMenu = page.getByRole('menu', { name: '변경 파일 동작', exact: true })
+  const revealFile = fileMenu.getByRole('menuitem', {
+    name: process.platform === 'darwin' ? 'Finder에서 보기' : '파일 탐색기에서 보기',
+    exact: true,
+  })
+  await app.evaluate(({ shell }) => {
+    globalThis.originalFileActions = { openPath: shell.openPath, showItemInFolder: shell.showItemInFolder }
+    globalThis.fileActions = []
+    shell.openPath = async (path) => { globalThis.fileActions.push(['open', path]); return '' }
+    shell.showItemInFolder = (path) => { globalThis.fileActions.push(['reveal', path]) }
+  })
+  try {
+    const filePath = join(first.path, 'src', 'nested', '한글.ts')
+    await nested.click({ button: 'right' })
+    await revealFile.click()
+    await until(async () => (await app.evaluate(() => globalThis.fileActions)).length === 1, '변경 파일 위치 열기')
+    await nested.focus()
+    await nested.press('Shift+F10')
+    await fileMenu.getByRole('menuitem', { name: '파일 열기', exact: true }).click()
+    await until(async () => (await app.evaluate(() => globalThis.fileActions)).length === 2, '변경 파일 열기')
+    assert.deepEqual(await app.evaluate(() => globalThis.fileActions), [['reveal', filePath], ['open', filePath]])
+    assert.equal(await page.getByRole('tab', { name: 'dirty.txt', exact: true }).getAttribute('aria-selected'), 'true')
+
+    const fileAction = (path, action) => page.evaluate(({ workspace, path, action }) =>
+      window.desktop.performFileAction(workspace, path, action), { workspace: first.path, path, action })
+    await assert.rejects(fileAction('src/nested/removed.ts', 'open'), /파일이 삭제되었거나 이동/)
+    await assert.rejects(fileAction('../outside.txt', 'reveal'), /프로젝트 내부/)
+    await assert.rejects(fileAction('.git', 'open'), /프로젝트 내부/)
+    await fileAction('src/nested/removed/subdir/file.ts', 'reveal')
+    assert.deepEqual(await app.evaluate(() => globalThis.fileActions.at(-1)), ['open', join(first.path, 'src', 'nested')])
+  } finally {
+    await app.evaluate(({ shell }) => {
+      Object.assign(shell, globalThis.originalFileActions)
+      delete globalThis.originalFileActions
+      delete globalThis.fileActions
+    })
+  }
   await folder.click()
   assert.equal(await folder.getAttribute('aria-expanded'), 'false')
   assert.equal(await nested.count(), 0)

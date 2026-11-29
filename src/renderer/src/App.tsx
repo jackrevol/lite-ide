@@ -1040,7 +1040,7 @@ export function App() {
                       </p>
                     </div>
                   ) : (
-                    <ChangedFilesTree files={repository.changes} query={fileQuery} workspace={current?.path ?? ''} selected={selectedFile} onSelect={openDiff} />
+                    <ChangedFilesTree files={repository.changes} query={fileQuery} workspace={current?.path ?? ''} selected={selectedFile} onSelect={openDiff} onError={(cause) => setError(errorText(cause))} />
                   )}
                   {repository.totalChanges > 200 && (
                     <p className="file-limit">

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { lstat, opendir, readFile, realpath, rmdir } from 'node:fs/promises'
+import { lstat, opendir, readFile, realpath, rmdir, stat } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   basename,
@@ -20,6 +20,7 @@ import type {
   RepositorySnapshot,
   Worktree,
   WorktreeDeletionPreview,
+  WorktreeFileAction,
 } from '../shared/types.ts'
 
 const execute = promisify(execFile)
@@ -141,6 +142,32 @@ async function scopedFile(directory: string, file: string, allowMissing = false)
   if (!workspaceContains(root, canonical) || relative(root, canonical).split(sep).some((part) => part.toLowerCase() === '.git'))
     throw new Error('프로젝트 내부 파일만 확인할 수 있습니다.')
   return absolute
+}
+
+export async function resolveFileActionTarget(directory: string, file: string, action: WorktreeFileAction) {
+  if (typeof file !== 'string' || isAbsolute(file)) throw new Error('잘못된 파일 경로입니다.')
+  const missing = (cause: NodeJS.ErrnoException) => {
+    if (cause.code === 'ENOENT' || cause.code === 'ENOTDIR') return undefined
+    throw cause
+  }
+  const root = await realpath(directory)
+  const target = await scopedFile(root, file).catch(missing)
+  const info = target && await stat(target).catch(missing)
+  if (target && info) {
+    if (!info.isFile() && !info.isDirectory()) throw new Error('열 수 없는 파일 형식입니다.')
+    return { path: target, select: action === 'reveal' }
+  }
+  if (action === 'open') throw new Error('파일이 삭제되었거나 이동했습니다.')
+
+  // 파일이 사라졌으면 Worktree 안에서 가장 가까운 상위 폴더를 엽니다.
+  let folder = dirname(resolve(root, file))
+  while (pathKey(folder) !== pathKey(root)) {
+    const existing = await scopedFile(root, folder).catch(missing)
+    if (existing && (await stat(existing).catch(missing))?.isDirectory())
+      return { path: existing, select: false }
+    folder = dirname(folder)
+  }
+  return { path: root, select: false }
 }
 
 export async function readIgnoredDirectory(directory: string, file: string, offset = 0): Promise<IgnoredDirectory> {

@@ -35,6 +35,7 @@ import {
   requireLinkedWorktree,
   inspectWorktreeDeletion,
   resolveWorktreePath,
+  resolveFileActionTarget,
 } from './git'
 import { SettingsService, validateDefaults } from './settings-service'
 import { BrowserService } from './browser-service'
@@ -804,6 +805,17 @@ app.whenReady().then(() => {
   ipcMain.handle('repository:ignored-directory', async (_event, workspace: unknown, path: string, offset?: number) =>
     readIgnoredDirectory(requireWorkspace(workspace), path, offset),
   )
+  ipcMain.handle('repository:file-action', async (event, workspace: unknown, file: string, action: unknown) => {
+    requireTerminalSender(event)
+    if (action !== 'open' && action !== 'reveal') throw new Error('지원하지 않는 파일 동작입니다.')
+    const target = await resolveFileActionTarget(requireWorkspace(workspace), file, action)
+    if (target.select) {
+      shell.showItemInFolder(target.path)
+    } else {
+      const error = await shell.openPath(target.path)
+      if (error) throw new Error(`파일 또는 폴더를 열지 못했습니다. ${error}`)
+    }
+  })
   ipcMain.handle('repository:inspect', async (_event, projectPath: unknown) => {
     const directory = requireWorkspace(projectPath)
     const snapshot = await inspectRepository(directory)
