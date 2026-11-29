@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import { dirname } from 'node:path'
 import { pathKey, workspaceContains } from './git.ts'
 import { CodexClient, type RpcMessage } from './codex-client.ts'
+import { isFinishedSession } from '../shared/session-tabs.ts'
 import type {
   AgentMessage,
   AgentSession,
@@ -16,11 +17,15 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
 const string = (value: unknown) => (typeof value === 'string' ? value : '')
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+const turnFinishedAt = (turn: Record<string, unknown>) =>
+  typeof turn.completedAt === 'number' && Number.isFinite(turn.completedAt) && turn.completedAt > 0
+    ? turn.completedAt * 1000 : undefined
 type RolloutState = {
   offset: number
   status?: AgentSession['status']
   turnId?: string
   updatedAt?: number
+  finishedAt?: number
 }
 
 export class AgentService {
@@ -178,6 +183,8 @@ export class AgentService {
     this.updateRunning()
     this.revisions.set(session.id, (this.revisions.get(session.id) ?? 0) + 1)
     if (activity) session.updatedAt = Date.now()
+    if (isFinishedSession(session)) session.finishedAt ??= session.updatedAt
+    else session.finishedAt = undefined
     this.emit(session)
     if (!this.saveTimer)
       this.saveTimer = setTimeout(() => {
@@ -315,6 +322,7 @@ export class AgentService {
         }
         if (!statuses[string(event.type)]) continue
         state.status = statuses[string(event.type)]
+        state.finishedAt = state.status !== 'running' && Number.isFinite(timestamp) ? timestamp : undefined
         state.turnId = string(event.turn_id) ||
           string(record(event.turn_attribution).turn_id) || state.turnId
       }
@@ -915,6 +923,13 @@ export class AgentService {
           session.turnId = rollout.turnId || session.turnId
         }
         if (session.requests.length) session.status = 'waiting'
+        if (previousTurnId && session.turnId !== previousTurnId) session.finishedAt = undefined
+        if (isFinishedSession(session)) {
+          const completedAt = session.turnId === lastTurn.id ? turnFinishedAt(lastTurn) : undefined
+          session.finishedAt = completedAt ??
+            (rolloutCurrent && rollout?.turnId === session.turnId ? rollout?.finishedAt : undefined) ??
+            session.finishedAt
+        }
         if (this.externalThreads.has(session.threadId!) && session.status === 'running')
           session.closed = false
       }
@@ -1243,6 +1258,8 @@ export class AgentService {
     } else if (message.method === 'turn/completed') {
       this.pendingUserMessages.delete(session.id)
       const turn = record(params.turn)
+      session.turnId = string(turn.id) || session.turnId
+      session.finishedAt = turnFinishedAt(turn) ?? Date.now()
       session.status =
         turn.status === 'failed'
           ? 'failed'

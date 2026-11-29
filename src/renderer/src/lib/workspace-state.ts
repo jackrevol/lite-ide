@@ -14,6 +14,7 @@ export interface WorkspaceTask {
   initialImages?: string[]
   draft?: string
   threadId?: string
+  dismissedSubagentTabs?: Record<string, string>
 }
 export interface WorkspaceState {
   tasks: WorkspaceTask[]

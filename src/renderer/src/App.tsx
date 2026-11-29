@@ -37,7 +37,8 @@ import { StartupPanel } from './components/StartupPanel'
 import { DiffView } from './components/DiffView'
 import { SessionTab } from './components/SessionTab'
 import { ProcessPanel } from './components/ProcessPanel'
-import { agentSessionStatus, workspaceSessions, workspaceTaskStatus } from './lib/workspace-sessions'
+import { agentSessionStatus, isDismissedSubagentTab, isExpiredSessionTab, workspaceSessions, workspaceTaskStatus } from './lib/workspace-sessions'
+import { isFinishedSession } from '../../shared/session-tabs'
 import { AppUpdateButton } from './components/AppUpdateButton'
 import { NewTaskDialog } from './components/NewTaskDialog'
 import { SettingsDialog, projectSettingsKey } from './components/SettingsDialog'
@@ -178,7 +179,12 @@ export function App() {
   const [sessionError, setSessionError] = useState('')
   const [selectedTabs, setSelectedTabs] = useState<Record<string, string>>({})
   const [sessionDrafts, setSessionDrafts] = useState<Record<string, string>>({})
+  const [sessionTabRetentionDays, setSessionTabRetentionDays] = useState(0)
+  const [sessionTabNow, setSessionTabNow] = useState(Date.now)
   const visibleSessions = workspaceSessions(Object.values(sessions), current?.path ?? '', window.desktop.platform)
+    .filter((session) =>
+      !isDismissedSubagentTab(session, current?.dismissedSubagentTabs?.[session.id]) &&
+      !isExpiredSessionTab(session, sessionTabRetentionDays, sessionTabNow))
   const selectedSession = visibleSessions.find((session) => `session-${session.id}` === selectedTabs[current?.id ?? ''])
   const selectedTab = activeDiffId || (selectedSession ? `session-${selectedSession.id}` : current?.id)
   useEffect(() => {
@@ -189,6 +195,31 @@ export function App() {
   useEffect(() => window.desktop.onSession((session) => {
     setSessions((previous) => ({ ...previous, [session.id]: session }))
   }), [])
+  useEffect(() => {
+    if (!sessionTabRetentionDays) return
+    const update = () => setSessionTabNow(Date.now())
+    update()
+    const timer = setInterval(update, 60_000)
+    window.addEventListener('focus', update)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', update)
+    }
+  }, [sessionTabRetentionDays])
+  useEffect(() => {
+    setState((previous) => {
+      let changed = false
+      const tasks = previous.tasks.map((task) => {
+        if (!task.dismissedSubagentTabs) return task
+        const entries = Object.entries(task.dismissedSubagentTabs)
+        const remaining = entries.filter(([id, turn]) => !sessions[id] || isDismissedSubagentTab(sessions[id], turn))
+        if (entries.length === remaining.length) return task
+        changed = true
+        return { ...task, dismissedSubagentTabs: remaining.length ? Object.fromEntries(remaining) : undefined }
+      })
+      return changed ? { ...previous, tasks } : previous
+    })
+  }, [sessions])
   useEffect(() => {
     const activate = (target: import('../../shared/types').NotificationTarget) => {
       const task = visibleTasks.find((item) => item.id === target.taskId || samePath(item.path, target.workspace))
@@ -282,8 +313,9 @@ export function App() {
     void Promise.all([
       window.desktop.listProjects(),
       window.desktop.listSessions(),
+      window.desktop.getSettings().then((settings) => settings.sessionTabRetentionDays).catch(() => 0),
     ])
-      .then(async ([opened, legacy]) => {
+      .then(async ([opened, legacy, retentionDays]) => {
         const snapshots = await Promise.all(
           opened.map(
             async (item) =>
@@ -296,6 +328,7 @@ export function App() {
           ),
         )
         if (disposed) return
+        setSessionTabRetentionDays(retentionDays)
         setProjects(opened)
         setSessions((previous) => ({ ...Object.fromEntries(legacy.map((session) => [session.id, session])), ...previous }))
         setRepositories(Object.fromEntries(snapshots))
@@ -436,6 +469,22 @@ export function App() {
       setActiveDiffId('')
       if (current) setSelectedTabs((previous) => ({ ...previous, [current.id]: current.id }))
     }
+  }
+  function closeTab(id: string) {
+    if (diffTabs.some((tab) => tab.id === id)) {
+      closeDiff(id)
+      return
+    }
+    if (!current) return
+    const session = visibleSessions.find((item) => `session-${item.id}` === id)
+    if (!session?.parentSessionId || !isFinishedSession(session)) return
+    setState((previous) => ({
+      ...previous,
+      tasks: previous.tasks.map((task) => task.id === current.id
+        ? { ...task, dismissedSubagentTabs: { ...task.dismissedSubagentTabs, [session.id]: session.turnId ?? '' } }
+        : task),
+    }))
+    setSelectedTabs((previous) => previous[current.id] === id ? { ...previous, [current.id]: current.id } : previous)
   }
   function openTaskTerminal(task: WorkspaceTask, kind: 'codex' | 'shell') {
     selectTask(task)
@@ -883,6 +932,7 @@ export function App() {
                   title: `${session.parentSessionId ? '서브 · ' : '세션 · '}${session.nickname || session.title}`,
                   status: agentSessionStatus(session),
                   kind: session.parentSessionId ? 'subagent' as const : 'session' as const,
+                  closable: !!session.parentSessionId && isFinishedSession(session),
                   detail: [session.title, session.task, session.role, session.model].filter(Boolean).join('\n'),
                 })), ...diffTabs.filter((tab) => tab.taskId === current.id).map((tab) => ({ id: tab.id, title: tab.path.split('/').at(-1)!, detail: `${current.name} · ${tab.path}`, kind: 'diff' as const }))] : []}
                 selected={selectedTab}
@@ -895,7 +945,7 @@ export function App() {
                   setActiveDiffId('')
                   if (current) setSelectedTabs((previous) => ({ ...previous, [current.id]: id }))
                 }}
-                onClose={closeDiff}
+                onClose={closeTab}
                 onAdd={() => void addTask()}
               />
               <div
@@ -1109,6 +1159,7 @@ export function App() {
           connection={connection}
           theme={theme}
           onTheme={setTheme}
+          onSessionTabRetentionDays={setSessionTabRetentionDays}
           onClose={() => {
             setShowSettings(false)
             setSettingsProject('')

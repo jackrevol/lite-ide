@@ -10,19 +10,25 @@ export function TaskTabs({
   onAdd,
   onClose,
 }: {
-  tasks: { id: string; title: string; status?: SessionIndicatorStatus; kind?: 'terminal' | 'session' | 'subagent' | 'diff'; detail?: string }[]
+  tasks: { id: string; title: string; status?: SessionIndicatorStatus; kind?: 'terminal' | 'session' | 'subagent' | 'diff'; detail?: string; closable?: boolean }[]
   selected?: string
   onSelect: (id: string) => void
   onAdd: () => void
-  onClose?: (id: string) => void
+  onClose: (id: string) => void
 }) {
   const list = useRef<HTMLDivElement>(null)
+  const closing = useRef('')
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({
       block: 'nearest',
       inline: 'nearest',
     })
   }, [selected])
+  useEffect(() => {
+    if (!closing.current || tasks.some((task) => task.id === closing.current)) return
+    closing.current = ''
+    list.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus({ preventScroll: true })
+  }, [tasks])
   return (
     <div className="agent-tabs-bar">
       <div
@@ -32,7 +38,7 @@ export function TaskTabs({
         ref={list}
       >
         {tasks.map((task, index) => (
-          <div className="agent-tab-item" key={task.id}>
+          <div className={`agent-tab-item${task.kind === 'diff' || task.kind === 'subagent' ? ' with-close-slot' : ''}`} key={task.id}>
           <button
             role="tab"
             aria-label={task.title}
@@ -69,7 +75,10 @@ export function TaskTabs({
               {task.status && <SessionStatusIndicator status={task.status} />}
             </span>
           </button>
-          {task.kind === 'diff' && <button className="tab-close" aria-label={`${task.title} 탭 닫기`} title="변경 내용 닫기" onClick={() => onClose?.(task.id)}><X size={12} /></button>}
+          {(task.kind === 'diff' || task.closable) && <button className="tab-close" aria-label={`${task.title} 탭 닫기`} title={task.kind === 'diff' ? '변경 내용 닫기' : '탭 닫기'} onClick={(event) => {
+            if (document.activeElement === event.currentTarget) closing.current = task.id
+            onClose(task.id)
+          }}><X size={12} /></button>}
           </div>
         ))}
       </div>

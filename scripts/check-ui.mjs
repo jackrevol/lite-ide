@@ -1778,13 +1778,52 @@ async function checkPeriodicTabs() {
     // 정상적인 새 실행과 완료도 상태 표시만 바꾸고 다른 탭을 밀지 않습니다.
     const child = await page.evaluate(async (path) => (await window.desktop.listSessions(path)).find((session) => session.threadId === 'polling-child'), task.path)
     const geometry = (value) => ({ ...value, tabs: value.tabs.map(({ state, ...tab }) => tab) })
+    const closeChild = page.getByRole('button', { name: '서브 · 완료한 현재 검증 담당 탭 닫기', exact: true })
+    const publishSession = (session) => app.evaluate(({ BrowserWindow }, value) =>
+      BrowserWindow.getAllWindows()[0].webContents.send('codex:session', value), session)
     for (const status of ['running', 'completed']) {
-      await app.evaluate(({ BrowserWindow }, session) => BrowserWindow.getAllWindows()[0].webContents.send('codex:session', session), { ...child, status, updatedAt: Date.now() })
+      await publishSession({ ...child, status, updatedAt: Date.now() })
       await until(async () => childTab.locator(`.session-indicator.${status}`).count(), `정상 상태 ${status} 표시`)
+      assert.equal(await closeChild.count(), status === 'completed' ? 1 : 0)
       assert.deepEqual(geometry(await page.evaluate(() => globalThis.readPeriodicTabs())), geometry(measured.baseline))
     }
     await page.screenshot({ path: 'artifacts/periodic-tabs-stable.png' })
     console.log('주기적 탭 회귀 통과: 실제 4초 polling 2회에서 이름·상태·DOM·위치·너비·선택·스크롤 고정, 정상 상태 변경 시에도 탭 폭 유지.')
+
+    await closeChild.press('Enter')
+    await childTab.waitFor({ state: 'detached' })
+    assert.equal(await page.getByRole('tab', { name: task.name, exact: true }).getAttribute('aria-selected'), 'true')
+    await until(async () => (await tasks())[0].dismissedSubagentTabs?.[child.id] === child.turnId, '닫은 탭 저장')
+    const pollCount = await app.evaluate(() => globalThis.periodicSessionCalls)
+    await until(() => app.evaluate((_, count) => globalThis.periodicSessionCalls > count, pollCount), '탭을 닫은 뒤 주기 조회')
+    assert.equal(await childTab.count(), 0)
+    await publishSession({ ...child, status: 'running', turnId: 'followup-polling-turn', updatedAt: Date.now() })
+    await childTab.waitFor()
+    assert.equal(await closeChild.count(), 0)
+    await until(async () => !(await tasks())[0].dismissedSubagentTabs?.[child.id], '후속 작업 시 닫은 탭 기록 해제')
+
+    const finishedAt = Date.now() - 15 * 24 * 60 * 60 * 1000
+    await publishSession({ id: 'old-completed-session', workspace: task.path, title: '15일 전 종료 세션',
+      status: 'completed', finishedAt, updatedAt: Date.now(), requests: [], messages: [] })
+    const oldTab = page.getByRole('tab', { name: '세션 · 15일 전 종료 세션', exact: true })
+    const saveRetention = async (days) => {
+      await page.getByRole('button', { name: '설정', exact: true }).click()
+      const settings = page.getByRole('dialog', { name: '설정', exact: true })
+      const input = settings.getByRole('spinbutton', { name: '자동 정리 기간 (일)', exact: true })
+      await input.waitFor()
+      if (days === 21) assert.equal(await input.inputValue(), '14')
+      await input.fill(String(days))
+      await settings.getByRole('button', { name: '정리 기간 저장', exact: true }).click()
+      await settings.getByText('세션 탭 정리 기간을 저장했습니다.', { exact: true }).waitFor()
+      await settings.getByRole('button', { name: '닫기', exact: true }).click()
+      assert.equal(await page.evaluate(async () => (await window.desktop.getSettings()).sessionTabRetentionDays), days)
+    }
+    await saveRetention(21)
+    await oldTab.waitFor()
+    await saveRetention(14)
+    await oldTab.waitFor({ state: 'detached' })
+    await childTab.waitFor()
+    console.log('세션 탭 정리 검증 통과: 완료 탭 수동 닫기, 조회 후 유지, 후속 작업에서 재표시, 설정 기간에 따른 자동 정리.')
   } finally {
     await page.evaluate(() => {
       clearInterval(globalThis.periodicTabTimer)

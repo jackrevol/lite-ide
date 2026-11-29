@@ -1,4 +1,17 @@
 import type { AgentSession, TerminalSnapshot } from '../../../shared/types'
+import { isFinishedSession, millisecondsPerDay } from '../../../shared/session-tabs.ts'
+
+export function isDismissedSubagentTab(session: AgentSession, dismissedTurn: unknown) {
+  return !!session.parentSessionId && typeof dismissedTurn === 'string' &&
+    session.status !== 'running' && session.status !== 'waiting' && !session.requests.length &&
+    (!dismissedTurn || !session.turnId || dismissedTurn === session.turnId)
+}
+
+export function isExpiredSessionTab(session: AgentSession, retentionDays: number, now: number) {
+  const finishedAt = session.finishedAt ?? session.updatedAt
+  return retentionDays > 0 && isFinishedSession(session) &&
+    Number.isFinite(finishedAt) && finishedAt > 0 && now - finishedAt >= retentionDays * millisecondsPerDay
+}
 
 export interface SessionIndicatorStatus {
   state: 'disconnected' | 'running' | 'waiting' | 'completed'

@@ -23,8 +23,10 @@ test('브라우저 MCP 설정을 새 대화의 백그라운드 서버에 전달�
   assert.deepEqual(calls[0], { method: 'thread/start', params: {
     cwd: directory, model: null, sandbox: 'danger-full-access', approvalPolicy: 'never', approvalsReviewer: 'user', config,
   } })
-  service.client.onMessage({ method: 'turn/completed', params: { threadId: 'browser-thread', turn: { id: 'turn', status: 'completed' } } })
+  service.client.onMessage({ method: 'turn/completed', params: { threadId: 'browser-thread', turn: { id: 'turn', status: 'completed', completedAt: 1_700_000_000 } } })
+  assert.equal((await service.all())[0].finishedAt, 1_700_000_000_000)
   await service.send({ ...input, text: '이어서 확인' })
+  assert.equal((await service.all())[0].finishedAt, undefined)
   assert.deepEqual(calls.map((call) => call.method), ['thread/start', 'turn/start', 'turn/start'])
 })
 

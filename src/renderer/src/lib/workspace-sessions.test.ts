@@ -1,10 +1,32 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { AgentSession, TerminalSnapshot } from '../../../shared/types'
-import { agentSessionStatus, sameWorkspace, workspaceSessions, workspaceTaskStatus } from './workspace-sessions.ts'
+import { agentSessionStatus, isDismissedSubagentTab, isExpiredSessionTab, sameWorkspace, workspaceSessions, workspaceTaskStatus } from './workspace-sessions.ts'
+import { millisecondsPerDay } from '../../../shared/session-tabs.ts'
 
 const session = (id: string, workspace: string, parentSessionId?: string): AgentSession => ({
   id, workspace, parentSessionId, title: id, status: 'idle', messages: [], requests: [], updatedAt: 0,
+})
+
+test('자동 정리는 종료 시각을 우선하고 14일 경계에서 종료된 세션 탭만 숨긴다', () => {
+  const now = 30 * millisecondsPerDay
+  const cutoff = now - 14 * millisecondsPerDay
+  const ended = { ...session('old', '/trees/one'), updatedAt: now, finishedAt: cutoff, status: 'completed' as const }
+  assert.equal(isExpiredSessionTab(ended, 14, now), true)
+  assert.equal(isExpiredSessionTab({ ...ended, finishedAt: cutoff + 1 }, 14, now), false)
+  assert.equal(isExpiredSessionTab({ ...ended, finishedAt: undefined, updatedAt: cutoff }, 14, now), true)
+  assert.equal(isExpiredSessionTab(ended, 0, now), false)
+  for (const status of ['idle', 'running', 'waiting'] as const)
+    assert.equal(isExpiredSessionTab({ ...ended, status }, 14, now), false)
+  assert.equal(isExpiredSessionTab({ ...ended, requests: [{ id: 'q', kind: 'questions', title: '질문', detail: '' }] }, 14, now), false)
+})
+
+test('같은 턴의 관찰 갱신은 닫은 서브에이전트 탭을 유지하고 후속 작업은 다시 표시한다', () => {
+  const closed = { ...session('child', '/trees/one', 'parent'), status: 'completed' as const, turnId: 'old-turn' }
+  assert.equal(isDismissedSubagentTab({ ...closed, updatedAt: Date.now() }, 'old-turn'), true)
+  assert.equal(isDismissedSubagentTab({ ...closed, turnId: 'new-turn' }, 'old-turn'), false)
+  assert.equal(isDismissedSubagentTab({ ...closed, status: 'running' }, 'old-turn'), false)
+  assert.equal(isDismissedSubagentTab({ ...closed, parentSessionId: undefined }, 'old-turn'), false)
 })
 
 test('선택한 Worktree의 부모·서브에이전트 세션만 탭에 표시한다', () => {

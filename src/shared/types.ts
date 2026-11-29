@@ -180,6 +180,7 @@ export interface DesktopApi {
   stopProcess?(input: StopProcessInput): Promise<WorkspaceProcessSnapshot>
   onTerminal(listener: (event: TerminalEvent) => void): () => void
   getSettings(): Promise<AppSettings>
+  updateSessionTabRetentionDays(days: number): Promise<AppSettings>
   updateBrowserSettings(settings: import('./browser').BrowserSettings): Promise<AppSettings>
   checkBrowser(settings: import('./browser').BrowserSettings): Promise<import('./browser').BrowserCheck>
   updateNotificationSettings(settings: NotificationSettings): Promise<AppSettings>
@@ -276,6 +277,7 @@ export interface AppSettings {
   projects: Record<string, ProjectDefaults>
   notifications: NotificationSettings
   browser: import('./browser').BrowserSettings
+  sessionTabRetentionDays: number
 }
 export type NotificationSound = 'chime' | 'bell' | 'glass' | 'pulse' | 'gentle' | 'custom'
 export interface CustomNotificationSound {
@@ -372,6 +374,7 @@ export interface AgentSession {
   requests: AgentRequest[]
   error?: string
   updatedAt: number
+  finishedAt?: number
   parentSessionId?: string
   nickname?: string
   role?: string

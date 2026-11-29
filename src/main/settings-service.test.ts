@@ -15,16 +15,23 @@ test('브라우저 기본값은 Chrome이며 이전 설정을 이관하고 다�
   await writeFile(file, JSON.stringify({ schemaVersion: 1, projects: {} }), 'utf8')
   const service = new SettingsService(file)
   assert.deepEqual((await service.get()).browser, defaultBrowserSettings)
+  assert.equal((await service.get()).sessionTabRetentionDays, 14)
   const defaults = { baseRef: 'HEAD', model: '한글 모델', effort: '' }
   await Promise.all([
     service.updateBrowser({ browser: 'msedge' }),
     service.updateNotifications({ ...defaultNotificationSettings, volume: 42 }),
     service.update(root, defaults),
+    service.updateSessionTabRetentionDays(21),
   ])
   const saved = await new SettingsService(file).get()
   assert.deepEqual(saved.browser, { browser: 'msedge' })
   assert.equal(saved.notifications.volume, 42)
   assert.deepEqual(saved.projects[pathKey(root)], defaults)
+  assert.equal(saved.sessionTabRetentionDays, 21)
+  for (const value of [-1, 1.5, Infinity, '14', null])
+    await assert.rejects(service.updateSessionTabRetentionDays(value), /자동 정리 기간/)
+  await service.updateSessionTabRetentionDays(0)
+  assert.equal((await new SettingsService(file).get()).sessionTabRetentionDays, 0)
   for (const value of [null, [], {}, { browser: 'firefox' }, { browser: '--malicious' }])
     await assert.rejects(service.updateBrowser(value as never))
   assert.deepEqual((await service.get()).browser, { browser: 'msedge' })

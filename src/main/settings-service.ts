@@ -7,6 +7,17 @@ import { defaultNotificationSettings, validateNotificationSettings } from '../sh
 import { validateStartupScriptPath } from './startup-script.ts'
 import { defaultBrowserSettings, validateBrowserSettings, type BrowserSettings } from '../shared/browser.ts'
 import { validateTaskAgentSettings } from '../shared/task-agent-settings.ts'
+import { defaultSessionTabRetentionDays, validSessionTabRetentionDays } from '../shared/session-tabs.ts'
+
+function defaultSettings(): AppSettings {
+  return {
+    schemaVersion: 1,
+    projects: {},
+    notifications: { ...defaultNotificationSettings },
+    browser: { ...defaultBrowserSettings },
+    sessionTabRetentionDays: defaultSessionTabRetentionDays,
+  }
+}
 
 export function validateDefaults(value: unknown): ProjectDefaults {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -41,7 +52,7 @@ export function validateDefaults(value: unknown): ProjectDefaults {
 
 export class SettingsService {
   private file: string
-  private state: AppSettings = { schemaVersion: 1, projects: {}, notifications: { ...defaultNotificationSettings }, browser: { ...defaultBrowserSettings } }
+  private state = defaultSettings()
   private loaded: Promise<void>
   private loadFailed = false
   private queue: Promise<unknown> = Promise.resolve()
@@ -64,7 +75,7 @@ export class SettingsService {
     await this.loaded
   }
   private async load() {
-    const next: AppSettings = { schemaVersion: 1, projects: {}, notifications: { ...defaultNotificationSettings }, browser: { ...defaultBrowserSettings } }
+    const next = defaultSettings()
     try {
       if ((await stat(this.file)).size > 1024 * 1024)
         throw new Error('설정 파일이 너무 큽니다.')
@@ -86,6 +97,8 @@ export class SettingsService {
         next.notifications = validateNotificationSettings(data.notifications)
       if (data.browser !== undefined)
         next.browser = validateBrowserSettings(data.browser)
+      if (validSessionTabRetentionDays(data.sessionTabRetentionDays))
+        next.sessionTabRetentionDays = data.sessionTabRetentionDays
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
@@ -132,7 +145,12 @@ export class SettingsService {
     return this.updateGlobal({ browser: validateBrowserSettings(value) })
   }
 
-  private async updateGlobal(value: Partial<Pick<AppSettings, 'notifications' | 'browser'>>): Promise<AppSettings> {
+  async updateSessionTabRetentionDays(value: unknown): Promise<AppSettings> {
+    if (!validSessionTabRetentionDays(value)) throw new Error('자동 정리 기간은 0 이상의 정수로 입력해 주세요.')
+    return this.updateGlobal({ sessionTabRetentionDays: value })
+  }
+
+  private async updateGlobal(value: Partial<Pick<AppSettings, 'notifications' | 'browser' | 'sessionTabRetentionDays'>>): Promise<AppSettings> {
     await this.ensureLoaded()
     const operation = this.queue.catch(() => {}).then(async () => {
       const next = { ...structuredClone(this.state), ...value }

@@ -127,6 +127,10 @@ app.whenReady().then(() => {
     requireTerminalSender(event)
     return settings.updateBrowser(value)
   })
+  ipcMain.handle('settings:session-tab-retention-update', (event, value: unknown) => {
+    requireTerminalSender(event)
+    return settings.updateSessionTabRetentionDays(value)
+  })
   ipcMain.handle('browser:check', (event, value: BrowserSettings) => {
     requireTerminalSender(event)
     return browsers.check(value)

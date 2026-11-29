@@ -6,6 +6,7 @@ import type {
   Project,
   ProjectDefaults,
 } from '../../../shared/types'
+import { validSessionTabRetentionDays } from '../../../shared/session-tabs'
 import { Button } from './ui/button'
 import { UpdatePanel } from './UpdatePanel'
 import { BaseBranchSelect, useBranches } from './BaseBranchSelect'
@@ -28,6 +29,7 @@ export function SettingsDialog({
   connection,
   theme,
   onTheme,
+  onSessionTabRetentionDays,
   onClose,
 }: {
   projects: Project[]
@@ -36,11 +38,15 @@ export function SettingsDialog({
   connection: CodexStatus
   theme: string
   onTheme: (theme: string) => void
+  onSessionTabRetentionDays: (days: number) => void
   onClose: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [tab, setTab] = useState<string>(initialTab)
   const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [retentionDraft, setRetentionDraft] = useState<string | null>(null)
+  const retentionInput = retentionDraft ?? String(settings?.sessionTabRetentionDays ?? '')
+  const retentionDays = retentionInput === '' ? NaN : Number(retentionInput)
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [project, setProject] = useState(
     currentProject || projects[0]?.path || '',
@@ -97,28 +103,39 @@ export function SettingsDialog({
     setDefaults(next)
     setAgentForm(taskAgentForm(next.agentSettings))
   }, [project, settings])
-  async function save(reset = false) {
-    if (!project || busy.current || !settings || (!reset && (invalidBaseRef || invalidLimit))) return
+  async function saveSettings(update: () => Promise<AppSettings>, message: string) {
+    if (busy.current || !settings) return false
     busy.current = true
     setPending(true)
     setError('')
     setNotice('')
     try {
-      const next = reset
-        ? await window.desktop.resetProjectSettings(project)
-        : await window.desktop.updateProjectSettings(project, { ...defaults, agentSettings: taskAgentSettings(agentForm) })
+      const next = await update()
       setSettings(next)
-      setNotice(
-        reset
-          ? '이 프로젝트의 기본값을 초기화했습니다.'
-          : '프로젝트 기본값을 저장했습니다. 다음 새 작업부터 적용됩니다.',
-      )
+      onSessionTabRetentionDays(next.sessionTabRetentionDays)
+      setNotice(message)
+      return true
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
+      return false
     } finally {
       busy.current = false
       setPending(false)
     }
+  }
+  function save(reset = false) {
+    if (!project || (!reset && (invalidBaseRef || invalidLimit))) return
+    return saveSettings(
+      () => reset
+        ? window.desktop.resetProjectSettings(project)
+        : window.desktop.updateProjectSettings(project, { ...defaults, agentSettings: taskAgentSettings(agentForm) }),
+      reset ? '이 프로젝트의 기본값을 초기화했습니다.' : '프로젝트 기본값을 저장했습니다. 다음 새 작업부터 적용됩니다.',
+    )
+  }
+  async function saveRetention() {
+    if (!validSessionTabRetentionDays(retentionDays)) return
+    if (await saveSettings(() => window.desktop.updateSessionTabRetentionDays(retentionDays), '세션 탭 정리 기간을 저장했습니다.'))
+      setRetentionDraft(null)
   }
   return (
     <dialog
@@ -178,17 +195,34 @@ export function SettingsDialog({
           <>
             <section className="settings-section">
               <h3>화면</h3>
-              <label className="settings-inline-field">
-                테마
-                <select
-                  aria-label="설정 테마"
-                  value={theme}
-                  onChange={(event) => onTheme(event.target.value)}
-                >
-                  <option value="dark">다크</option>
-                  <option value="light">라이트</option>
-                </select>
-              </label>
+              <div className="settings-display-fields">
+                <label>
+                  테마
+                  <select
+                    aria-label="설정 테마"
+                    value={theme}
+                    onChange={(event) => onTheme(event.target.value)}
+                  >
+                    <option value="dark">다크</option>
+                    <option value="light">라이트</option>
+                  </select>
+                </label>
+                {settings && <form className="settings-retention-form" onSubmit={(event) => {
+                  event.preventDefault()
+                  void saveRetention()
+                }}>
+                  <label>
+                    자동 정리 기간 (일)
+                    <input type="number" min="0" step="1" required value={retentionInput} disabled={pending}
+                      aria-describedby="session-tab-retention-help"
+                      onChange={(event) => { setRetentionDraft(event.target.value); setNotice(''); setError('') }} />
+                  </label>
+                  <Button type="submit" size="sm" disabled={pending || !validSessionTabRetentionDays(retentionDays) || retentionDays === settings.sessionTabRetentionDays}>
+                    정리 기간 저장
+                  </Button>
+                </form>}
+              </div>
+              {settings && <p id="session-tab-retention-help">종료 후 설정한 기간이 지나면 세션 탭을 숨깁니다. 0일은 자동 정리를 끕니다.</p>}
             </section>
             {settings && <NotificationSettingsPanel initial={settings.notifications}
               onSaved={(notifications) => setSettings((current) => current && ({ ...current, notifications }))} />}
