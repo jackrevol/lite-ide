@@ -40,8 +40,12 @@ test('새 대화는 resume 없이 브라우저 설정과 첫 요청을 전달하
   const agentConfig = launches[0].find((arg) => arg.startsWith('features.multi_agent_v2='))
   assert.ok(agentConfig)
   assert.ok(agentConfig.includes('max_concurrent_threads_per_session=3'))
-  assert.ok(agentConfig.includes(String.raw`model=\"worker-model\", reasoning_effort=\"low\"`))
+  const spawnOverrides = 'fork_turns="none", model="worker-model", reasoning_effort="low"'
+  assert.ok(agentConfig.includes(JSON.stringify(spawnOverrides).slice(1, -1)))
+  assert.match(agentConfig, /,multi_agent_mode_hint_text="[^"]*후속 요청[^"]*"/)
+  assert.match(agentConfig, /,usage_hint_text="[^"]*후속 요청[^"]*"/)
   await service.open({ ...input, kind: 'shell' })
+  assert.ok(!launches[1].some((arg) => arg.startsWith('features.multi_agent')))
   await service.open(input)
   assert.deepEqual(launches[2].slice(0, 2), ['resume', 'persisted-thread'])
   assert.ok(!launches[2].includes(input.prompt))
@@ -51,6 +55,12 @@ test('새 대화는 resume 없이 브라우저 설정과 첫 요청을 전달하
   assert.ok(launches[2].includes('mcp_servers.lite_ide_attachments={enabled=true}'))
   assert.ok(launches[2].includes(agentConfig))
   assert.deepEqual(configurations, [directory])
+
+  await service.open({ ...input, taskId: 'single', workspace: join(directory, 'single'), agentSettings: { style: 'single' } })
+  assert.equal(
+    launches[3].find((arg) => arg.startsWith('features.multi_agent_v2=')),
+    'features.multi_agent_v2={enabled=true,disable_native_tools=true,max_concurrent_threads_per_session=1}',
+  )
 })
 
 test('파일·이미지 참조 번호만 입력하고 전송·재연결·셸 입력을 하지 않는다', async (t) => {

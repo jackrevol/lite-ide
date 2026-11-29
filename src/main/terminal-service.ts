@@ -24,12 +24,17 @@ function agentConfigArgs(input: TaskAgentSettings | undefined): string[] {
     return ['--config', 'features.multi_agent=false', '--config',
       'features.multi_agent_v2={enabled=true,disable_native_tools=true,max_concurrent_threads_per_session=1}']
   const spawnOverrides = [
+    (settings.model || settings.effort) && 'fork_turns="none"',
     settings.model && `model=${JSON.stringify(settings.model)}`,
     settings.effort && `reasoning_effort=${JSON.stringify(settings.effort)}`,
   ].filter(Boolean).join(', ')
+  const delegationPolicy = [
+    '사용자가 선택한 위임 모드입니다. 메인 에이전트는 첫 요청과 후속 요청에서 구현과 테스트를 시작하기 전에 서브에이전트에 위임하세요.',
+    '관련 서브에이전트가 있으면 후속 작업을 맡기고, 없으면 새로 시작하세요. 동시 실행 한도에 도달했으면 빈자리가 생길 때까지 기다리세요.',
+  ].join(' ')
   const instructions = [
     '메인 에이전트는 계획, 작업 분담, 결과 통합과 최종 검수를 맡습니다. 구현과 테스트는 서브에이전트에 위임하세요.',
-    '서브에이전트에게 구체적인 작업 범위를 전달하고, 작업 결과를 받은 뒤 요구사항 충족 여부를 검수하세요.',
+    '서브에이전트에게 작업 범위와 필요한 맥락을 전달하고 결과를 검수하세요. 위임할 수 없으면 이유를 사용자에게 알리세요.',
     spawnOverrides && `서브에이전트를 시작할 때마다 spawn_agent에 ${spawnOverrides} 값을 명시하세요.`,
   ].filter(Boolean).join(' ')
   // 원격 TUI는 thread/start에 features를 전달합니다. agents 테이블은 전달하지 않습니다.
@@ -38,6 +43,9 @@ function agentConfigArgs(input: TaskAgentSettings | undefined): string[] {
     'disable_native_tools=false',
     'expose_spawn_agent_model_overrides=true',
     `root_agent_usage_hint_text=${JSON.stringify(instructions)}`,
+    // Codex의 기본 위임 정책을 재정의하고 spawn_agent 도구 설명에도 같은 지침을 전달합니다.
+    `multi_agent_mode_hint_text=${JSON.stringify(delegationPolicy)}`,
+    `usage_hint_text=${JSON.stringify(delegationPolicy)}`,
   ]
   // V2의 한도는 메인 에이전트까지 포함합니다.
   if (settings.maxConcurrent !== undefined)
