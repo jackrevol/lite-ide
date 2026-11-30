@@ -718,14 +718,20 @@
   background: #8b9aca;
 }
 .agent-tabs [role='tab']:hover,
+.agent-tab-close-finished:enabled:hover,
 .agent-tab-add:hover {
   background: var(--accent);
 }
-.agent-tab-add {
+.agent-tab-add,
+.agent-tab-close-finished {
   display: grid;
   place-items: center;
   flex: 0 0 34px;
   color: var(--muted-foreground) !important;
+}
+.agent-tab-close-finished:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .tab-status-slot {
   display: inline-flex;

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { Bot, Code2, FileCode2, Plus, Terminal, X } from 'lucide-react'
+import { Bot, Code2, FileCode2, ListX, Plus, Terminal, X } from 'lucide-react'
 import type { SessionIndicatorStatus } from '../lib/workspace-sessions'
 import { SessionStatusIndicator } from './SessionStatusIndicator'
 
@@ -32,12 +32,14 @@ export function TaskTabs({
   onSelect,
   onAdd,
   onClose,
+  onCloseFinishedSubagents,
 }: {
   tasks: TaskTab[]
   selected?: string
   onSelect: (id: string) => void
   onAdd: () => void
   onClose: (id: string) => void
+  onCloseFinishedSubagents: () => void
 }) {
   const list = useRef<HTMLDivElement>(null)
   const closing = useRef('')
@@ -47,6 +49,7 @@ export function TaskTabs({
   const currentGroup = tabGroup(tasks.find((task) => task.id === selected)?.kind)
   const visibleTabs = groups[currentGroup]
   const selectedIndex = visibleTabs.findIndex((task) => task.id === selected)
+  const finishedSubagent = groups.subagents.find((task) => task.closable)
   const worktreeTabId = groups.main[0]?.id
 
   useEffect(() => {
@@ -136,6 +139,20 @@ export function TaskTabs({
           </div>
         ))}
       </div>
+      {currentGroup === 'subagents' && <button
+        className="agent-tab-close-finished"
+        type="button"
+        aria-label="종료된 서브에이전트 일괄 닫기"
+        title="종료된 서브에이전트 일괄 닫기"
+        disabled={!finishedSubagent}
+        onClick={(event) => {
+          if (!finishedSubagent) return
+          if (document.activeElement === event.currentTarget) closing.current = finishedSubagent.id
+          onCloseFinishedSubagents()
+        }}
+      >
+        <ListX size={15} />
+      </button>}
       <button
         className="agent-tab-add"
         aria-label="새 작업"

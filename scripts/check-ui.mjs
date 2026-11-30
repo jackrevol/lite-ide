@@ -1869,7 +1869,7 @@ async function checkPeriodicTabs() {
 
     const active = { ...child, id: 'z-sort-active', nickname: '정렬 실행', status: 'running', updatedAt: Date.now() }
     const waiting = { ...active, id: 'm-sort-waiting', nickname: '정렬 대기', status: 'waiting' }
-    const ended = { ...active, id: 'a-sort-ended', nickname: '정렬 완료', status: 'completed' }
+    const ended = { ...active, id: 'v-sort-ended', nickname: '정렬 완료', status: 'completed' }
     for (const session of [ended, waiting, active]) await publishSession(session)
     const sortTabs = page.getByRole('tablist', { name: '작업 탭' }).getByRole('tab', { name: /^서브 · 정렬/ })
     const labels = () => sortTabs.evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('aria-label')))
@@ -1884,6 +1884,35 @@ async function checkPeriodicTabs() {
     await tabGroup('서브').click()
     assert.equal(await activeTab.getAttribute('aria-selected'), 'true')
     console.log('탭 그룹 검증 통과: 메인·서브·파일 전환, 실행 우선 정렬과 탭 선택 복원.')
+
+    const subagentTab = (name) => page.getByRole('tab', { name: `서브 · ${name}`, exact: true })
+    const closeSubagentTab = (name) => page.getByRole('button', { name: `서브 · ${name} 탭 닫기`, exact: true })
+    await subagentTab(ended.nickname).click()
+    await closeSubagentTab(ended.nickname).click()
+    await subagentTab(ended.nickname).waitFor({ state: 'detached' })
+    assert.equal(await activeTab.getAttribute('aria-selected'), 'true')
+
+    const interrupted = { ...ended, id: 'y-sort-interrupted', nickname: '일괄 중단', status: 'interrupted' }
+    const failed = { ...ended, id: 'w-sort-failed', nickname: '일괄 실패', status: 'failed' }
+    const running = { ...active, id: 'x-sort-running', nickname: '별도 실행' }
+    for (const session of [interrupted, failed, running]) await publishSession(session)
+    await subagentTab(interrupted.nickname).waitFor()
+    await closeSubagentTab(active.nickname).click()
+    await activeTab.waitFor({ state: 'detached' })
+    assert.equal(await subagentTab(interrupted.nickname).getAttribute('aria-selected'), 'true')
+
+    const closeFinished = page.getByRole('button', { name: '종료된 서브에이전트 일괄 닫기', exact: true })
+    await closeFinished.click()
+    for (const session of [interrupted, failed]) await subagentTab(session.nickname).waitFor({ state: 'detached' })
+    assert.equal(await tabGroup('서브').getAttribute('aria-pressed'), 'true')
+    assert.equal(await subagentTab(waiting.nickname).getAttribute('aria-selected'), 'true')
+    assert.equal(await subagentTab(running.nickname).count(), 1)
+    await until(async () => {
+      const dismissals = (await tasks()).find((item) => item.id === task.id).dismissedSubagentTabs
+      return Object.hasOwn(dismissals, interrupted.id) && Object.hasOwn(dismissals, failed.id) &&
+        !Object.hasOwn(dismissals, running.id) && !Object.hasOwn(dismissals, waiting.id)
+    }, '종료된 서브에이전트 일괄 닫기 저장')
+    console.log('서브에이전트 탭 닫기 검증 통과: 다음·이전 탭 선택, 종료된 탭 일괄 닫기, 실행·대기 탭 유지.')
 
     const background = (await tasks()).find((item) => item.id !== task.id)
     assert.ok(background)

@@ -478,16 +478,28 @@ export function App() {
       closeDiff(id)
       return
     }
+    closeFinishedSubagentTabs(id)
+  }
+  function closeFinishedSubagentTabs(tabId?: string) {
     if (!current) return
-    const session = visibleSessions.find((item) => `session-${item.id}` === id)
-    if (!session?.parentSessionId || !isFinishedSession(session)) return
+    const subagents = visibleSessions.filter((session) => session.parentSessionId)
+    const dismissals = new Map(subagents
+      .filter((session) => (!tabId || `session-${session.id}` === tabId) && isFinishedSession(session))
+      .map((session) => [session.id, session.turnId ?? '']))
+    if (!dismissals.size) return
     setState((previous) => ({
       ...previous,
       tasks: previous.tasks.map((task) => task.id === current.id
-        ? { ...task, dismissedSubagentTabs: { ...task.dismissedSubagentTabs, [session.id]: session.turnId ?? '' } }
+        ? { ...task, dismissedSubagentTabs: { ...task.dismissedSubagentTabs, ...Object.fromEntries(dismissals) } }
         : task),
     }))
-    setSelectedTabs((previous) => previous[current.id] === id ? { ...previous, [current.id]: current.id } : previous)
+    setSelectedTabs((previous) => {
+      const index = subagents.findIndex((session) => `session-${session.id}` === previous[current.id])
+      if (index < 0 || !dismissals.has(subagents[index].id)) return previous
+      const next = subagents.find((session, position) => position > index && !dismissals.has(session.id)) ??
+        subagents.findLast((session, position) => position < index && !dismissals.has(session.id))
+      return { ...previous, [current.id]: next ? `session-${next.id}` : current.id }
+    })
   }
   function openTaskTerminal(task: WorkspaceTask, kind: 'codex' | 'shell') {
     selectTask(task)
@@ -949,6 +961,7 @@ export function App() {
                   if (current) setSelectedTabs((previous) => ({ ...previous, [current.id]: id }))
                 }}
                 onClose={closeTab}
+                onCloseFinishedSubagents={() => closeFinishedSubagentTabs()}
                 onAdd={() => void addTask()}
               />
               <div
