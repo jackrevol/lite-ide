@@ -42,6 +42,22 @@ git('add', 'newer.txt')
 git('-c', 'user.name=UI Test', '-c', 'user.email=test@example.invalid',
   'commit', '-m', 'newer fixture')
 await mkdir('artifacts', { recursive: true })
+const usageHome = join(fixture, 'user-data', 'codex-home')
+const usageToday = new Date()
+const usagePreviousMonth = new Date(usageToday.getFullYear(), usageToday.getMonth(), 0, 12)
+for (const [folder, id, date, model, input, output] of [
+  ['sessions', 'current', usageToday, 'gpt-6.2-sol', 1_000_000, 0],
+  ['archived_sessions', 'previous', usagePreviousMonth, 'gpt-6.2-astra', 0, 20_000],
+]) {
+  const path = join(usageHome, folder)
+  await mkdir(path, { recursive: true })
+  await writeFile(join(path, `rollout-${id}.jsonl`), [
+    { type: 'session_meta', payload: { model_provider: 'openai' } },
+    { type: 'turn_context', payload: { turn_id: id, model } },
+    { type: 'token_usage_record', timestamp: date.toISOString(), payload: { turn_id: id, response_id: id,
+      usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output } } },
+  ].map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8')
+}
 const launch = (environment = {}) =>
   electron.launch({
     args: [resolve('out/main/index.js')],
@@ -1731,6 +1747,18 @@ async function checkCompactProcessLayout(task) {
     assert.ok(density.listHeight >= 275, JSON.stringify(density))
     assert.equal(density.headingHeight, density.tabsHeight)
     assert.equal(density.overflow, false)
+    const historyButton = usage.getByRole('button', { name: 'Codex 사용 가치 상세' })
+    await historyButton.getByText('$2.00', { exact: true }).waitFor()
+    await historyButton.click()
+    const historyDialog = page.getByRole('dialog', { name: 'Codex 사용 가치', exact: true })
+    const historyDays = historyDialog.getByRole('table', { name: '일별 Codex 사용량', exact: true })
+    await historyDays.getByRole('cell', { name: '1,000,000', exact: true }).waitFor()
+    await historyDialog.getByRole('combobox').selectOption('lastMonth')
+    await historyDays.getByRole('cell', { name: '$0.80', exact: true }).waitFor()
+    const periods = historyDialog.getByRole('combobox').locator('option')
+    assert.deepEqual(await periods.allTextContents(), ['이번 달', '지난달', '최근 7일', '최근 30일'])
+    await historyDialog.getByRole('button', { name: '닫기', exact: true }).click()
+    await historyDialog.waitFor({ state: 'hidden' })
     await until(async () => page.evaluate(() => {
       const host = document.querySelector('.task-terminal-slot:not([hidden]) .terminal-host')
       const screen = host?.querySelector('.xterm-screen')

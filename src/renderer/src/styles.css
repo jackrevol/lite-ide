@@ -544,6 +544,47 @@
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+.usage-history-summary {
+  width: 100%;
+  margin-top: 2px;
+  padding: 0;
+  border-radius: 4px;
+  text-align: left;
+}
+.usage-history-summary:hover { background: var(--accent); }
+.usage-history-summary strong { margin-left: auto; white-space: nowrap; }
+.usage-history-dialog { width: min(490px, calc(100vw - 32px)); max-height: 82vh; }
+.usage-history-dialog[open] { display: flex; flex-direction: column; }
+.usage-history-dialog > header,
+.usage-history-period,
+.usage-history-total,
+.usage-history-state { padding: 10px 16px; }
+.usage-history-dialog > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  border-bottom: 1px solid var(--border);
+}
+.usage-history-dialog header p, .usage-history-state { color: var(--muted-foreground); font-size: 11px; }
+.usage-history-dialog header p { margin-top: 3px; }
+.usage-history-period { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.usage-history-period > span { margin-left: auto; color: var(--muted-foreground); font-size: 11px; }
+.usage-history-period select {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  color: var(--foreground);
+  background: var(--background);
+}
+.usage-history-total { display: flex; gap: 24px; background: var(--background); }
+.usage-history-total > div { display: flex; flex-direction: column; gap: 4px; }
+.usage-history-total span { color: var(--muted-foreground); font-size: 11px; }
+.usage-history-total strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+.usage-history-days { overflow: auto; padding: 0 16px 8px; }
+.usage-history-days table { width: 100%; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums; }
+.usage-history-days th, .usage-history-days td { padding: 6px 0; border-bottom: 1px solid var(--border); text-align: right; }
+.usage-history-days th:first-child { text-align: left; }
+.usage-history-days tbody th { font-weight: 400; }
 .usage-track {
   height: 4px;
   margin-top: 4px;

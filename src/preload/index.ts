@@ -100,6 +100,7 @@ const api: DesktopApi = {
   performFileAction: (workspace, path, action) => ipcRenderer.invoke('repository:file-action', workspace, path, action),
   codexStatus: () => ipcRenderer.invoke('codex:status'),
   codexUsage: () => ipcRenderer.invoke('codex:usage'),
+  codexUsageHistory: () => ipcRenderer.invoke('codex:usage-history'),
   onCodexUsageChanged: (listener) => {
     const receive = () => listener()
     ipcRenderer.on('codex:usage-changed', receive)

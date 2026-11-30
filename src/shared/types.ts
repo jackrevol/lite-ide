@@ -1,4 +1,5 @@
 import type { Attachment, AttachmentSelection, AttachmentTarget, StageAttachmentsInput } from './attachments'
+import type { CodexUsageHistory } from './codex-usage-history'
 
 export interface Project {
   path: string
@@ -224,6 +225,7 @@ export interface DesktopApi {
   performFileAction(workspace: string, path: string, action: WorktreeFileAction): Promise<void>
   codexStatus(): Promise<CodexStatus>
   codexUsage(): Promise<CodexUsage>
+  codexUsageHistory(): Promise<CodexUsageHistory>
   onCodexUsageChanged(listener: () => void): () => void
   listSessions(workspace?: string): Promise<AgentSession[]>
   sendMessage(input: SendMessage): Promise<void>

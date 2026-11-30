@@ -42,6 +42,7 @@ import { BrowserService } from './browser-service'
 import type { BrowserSettings } from '../shared/browser'
 import { appInfo } from './app-info'
 import { AgentService } from './agent-service'
+import { CodexUsageHistoryService } from './codex-usage-history'
 import { AwakeService } from './awake-service'
 import { prepareCodex } from './codex-update-service'
 import { TerminalService } from './terminal-service'
@@ -540,6 +541,14 @@ app.whenReady().then(() => {
   }
   ipcMain.handle('codex:status', () => agents!.status())
   ipcMain.handle('codex:usage', () => agents!.usage())
+  const codexHome = process.env.LITE_IDE_HEADLESS === '1'
+    ? join(app.getPath('userData'), 'codex-home')
+    : resolve(process.env.CODEX_HOME || join(app.getPath('home'), '.codex'))
+  const codexUsageHistory = new CodexUsageHistoryService(codexHome)
+  ipcMain.handle('codex:usage-history', (event) => {
+    requireTerminalSender(event)
+    return codexUsageHistory.read()
+  })
   ipcMain.handle('codex:sessions', async (_event, workspace?: string) => {
     if (workspace !== undefined)
       await agents!.observeWorkspace(requireWorkspace(workspace))

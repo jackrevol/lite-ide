@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
 import { ResetAnnouncementPanel } from './ResetAnnouncementPanel'
+import { CodexUsageHistory } from './CodexUsageHistory'
 import type {
   CodexStatus,
   CodexUsage,
@@ -98,6 +99,7 @@ export function CodexUsagePanel({
   const [updatedAt, setUpdatedAt] = useState(0)
   const [now, setNow] = useState(Date.now)
   const [expanded, setExpanded] = useState(false)
+  const [historyRefresh, setHistoryRefresh] = useState(0)
   const refresh = useRef<() => void>(() => {})
   const available = connection.connected && connection.authenticated
 
@@ -202,8 +204,11 @@ export function CodexUsagePanel({
               ? `마지막 조회 ${new Date(updatedAt).toLocaleTimeString('ko-KR')}`
               : '사용량 새로고침'
           }
-          disabled={!available || busy}
-          onClick={() => refresh.current()}
+          disabled={available && busy}
+          onClick={() => {
+            if (available) refresh.current()
+            setHistoryRefresh((value) => value + 1)
+          }}
         >
           <RefreshCw
             size={12}
@@ -282,6 +287,7 @@ export function CodexUsagePanel({
           )}
         </div>
       )}
+      <CodexUsageHistory refreshKey={historyRefresh} />
       <ResetAnnouncementPanel />
     </section>
   )
