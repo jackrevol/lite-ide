@@ -4,11 +4,44 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { IPty } from 'node-pty'
+import { WebSocket } from 'ws'
 import { TerminalService, type PtyFactory } from './terminal-service.ts'
+import { attachmentServerName, configureTerminalAttachments, openCodexTerminalProxy } from './codex-terminal-proxy.ts'
 import { ProcessService, type ProcessRecord } from './process-service.ts'
 import { pathKey } from './git.ts'
 import type { TerminalEvent } from '../shared/types.ts'
 import type { AttentionNotification } from './notification-service.ts'
+
+const attachmentConfig = {
+  command: '/electron', args: ['/attachment-mcp.cjs', '/attachments.json'],
+  env: { ELECTRON_RUN_AS_NODE: '1' }, enabled: true,
+}
+
+test('원격 Codex는 새 대화와 재개 요청에 첨부 도구 설정을 합친다', () => {
+  const existing = { features: { multi_agent: true } }
+  for (const method of ['thread/start', 'thread/resume']) {
+    const request = { id: 1, method, params: { threadId: 'thread-one', config: existing } }
+    assert.deepEqual(JSON.parse(configureTerminalAttachments(JSON.stringify(request), attachmentConfig)), {
+      ...request,
+      params: { ...request.params, config: { ...existing, [`mcp_servers.${attachmentServerName}`]: attachmentConfig } },
+    })
+  }
+  const input = '{"id":2,"method":"turn/start","params":{"input":[{"type":"text","text":"[파일#1]"}]}}'
+  assert.equal(configureTerminalAttachments(input, attachmentConfig), input)
+})
+
+test('Codex 터미널 프록시는 해당 터미널의 인증 토큰이 없는 연결을 거부한다', async (t) => {
+  const proxy = await openCodexTerminalProxy('/codex', attachmentConfig)
+  t.after(() => proxy.close())
+  await assert.rejects(new Promise<void>((resolve, reject) => {
+    const socket = new WebSocket(proxy.args[1])
+    socket.on('error', reject)
+    socket.once('open', () => {
+      socket.terminate()
+      resolve()
+    })
+  }), /401/)
+})
 
 test('새 대화는 resume 없이 브라우저 설정과 첫 요청을 전달하고 재개 시에는 반복하지 않는다', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'lite-fresh-bootstrap-'))
@@ -27,7 +60,7 @@ test('새 대화는 resume 없이 브라우저 설정과 첫 요청을 전달하
     undefined, undefined, undefined, async (workspace) => {
       configurations.push(workspace)
       return ['--config', 'mcp_servers.lite_ide_browser={enabled=false}']
-    }, () => ({ manifest: '/attachments.json', args: ['--config', 'mcp_servers.lite_ide_attachments={enabled=true}'] }))
+    }, () => ({ manifest: '/attachments.json', config: attachmentConfig }))
   t.after(async () => { await service.close(); await rm(directory, { recursive: true, force: true }) })
   const input = { taskId: 'fresh', workspace: directory, kind: 'codex' as const, cols: 80, rows: 24, prompt: '첫 요청', images: ['C:/한글 폴더/이미지.png', '/second.png'], model: 'test-model', effort: 'high',
     agentSettings: { style: 'delegated' as const, model: 'worker-model', effort: 'low', maxConcurrent: 2 } }
@@ -48,11 +81,15 @@ test('새 대화는 resume 없이 브라우저 설정과 첫 요청을 전달하
   assert.ok(!launches[1].some((arg) => arg.startsWith('features.multi_agent')))
   await service.open(input)
   assert.deepEqual(launches[2].slice(0, 2), ['resume', 'persisted-thread'])
+  assert.ok(launches[0].includes('--dangerously-bypass-approvals-and-sandbox'))
+  assert.ok(!launches[2].includes('--dangerously-bypass-approvals-and-sandbox'))
   assert.ok(!launches[2].includes(input.prompt))
   assert.ok(!launches[2].includes('--image'))
   assert.ok(!launches[2].some((arg) => arg.startsWith('mcp_servers.lite_ide_browser')))
-  assert.ok(launches[0].includes('mcp_servers.lite_ide_attachments={enabled=true}'))
-  assert.ok(launches[2].includes('mcp_servers.lite_ide_attachments={enabled=true}'))
+  for (const launch of [launches[0], launches[2]]) {
+    assert.match(launch[launch.indexOf('--remote') + 1], /^ws:\/\/127\.0\.0\.1:\d+$/)
+    assert.ok(launch.includes('--remote-auth-token-env'))
+  }
   assert.ok(launches[2].includes(agentConfig))
   assert.deepEqual(configurations, [directory])
 

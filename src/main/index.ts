@@ -315,11 +315,10 @@ app.whenReady().then(() => {
     async (workspace) => browsers.terminalArgs((await settings.get()).browser, workspace),
     (taskId) => {
       const manifest = attachments.manifestPath(taskId)
-      const server = { command: process.execPath,
+      const config = { command: process.execPath,
         args: [join(app.getAppPath(), 'resources', 'attachment-mcp.cjs'), manifest],
         env: { ELECTRON_RUN_AS_NODE: '1' }, enabled: true }
-      const toml = `{command=${JSON.stringify(server.command)},args=${JSON.stringify(server.args)},env={ELECTRON_RUN_AS_NODE="1"},enabled=true}`
-      return { manifest, args: ['--config', `mcp_servers.lite_ide_attachments=${toml}`] }
+      return { manifest, config }
     },
   )
   let restoredTerminals = Promise.resolve()

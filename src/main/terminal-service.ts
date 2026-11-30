@@ -5,6 +5,7 @@ import { prepareCodex } from './codex-update-service.ts'
 import { pathKey, workspaceContains } from './git.ts'
 import { ProcessService, type TerminalProcessRoot } from './process-service.ts'
 import { CodexNotificationParser } from './codex-notification-parser.ts'
+import { openCodexTerminalProxy, type AttachmentServerConfig } from './codex-terminal-proxy.ts'
 import type { AttentionNotification } from './notification-service.ts'
 import { validateTaskAgentSettings } from '../shared/task-agent-settings.ts'
 import type {
@@ -79,7 +80,7 @@ export class TerminalService {
   private resolveThread?: (input: TerminalOpen, resuming: boolean) => Promise<string | undefined>
   private interruptThread?: (threadId: string) => Promise<void>
   private attention?: (event: AttentionNotification) => void
-  private attachmentSession?: (taskId: string) => { args: string[]; manifest: string }
+  private attachmentSession?: (taskId: string) => { config: AttachmentServerConfig; manifest: string }
   private newSessionArgs?: (workspace: string) => Promise<string[]>
 
   constructor(
@@ -92,7 +93,7 @@ export class TerminalService {
     processes = new ProcessService(),
     attention?: (event: AttentionNotification) => void,
     newSessionArgs?: (workspace: string) => Promise<string[]>,
-    attachmentSession?: (taskId: string) => { args: string[]; manifest: string },
+    attachmentSession?: (taskId: string) => { config: AttachmentServerConfig; manifest: string },
   ) {
     this.file = file
     this.emit = emit
@@ -190,12 +191,12 @@ export class TerminalService {
     if (input.images !== undefined && (!Array.isArray(input.images) || input.images.length > 20 || input.images.some((path) => typeof path !== 'string' || !path || /[\x00-\x1f\x7f]/.test(path))))
       throw new Error('올바른 초기 이미지 첨부가 아닙니다.')
     const agentArgs = input.kind === 'codex' ? agentConfigArgs(input.agentSettings) : []
+    const attachmentSession = input.kind === 'codex' ? this.attachmentSession?.(input.taskId) : undefined
     await this.stop(input.taskId)
     const args: string[] = []
     let binary: string
     let fixture = false
     if (input.kind === 'codex') {
-      const attachmentSession = this.attachmentSession?.(input.taskId)
       binary = await this.codex()
       const key = pathKey(input.workspace)
       const resuming = this.resumed.has(key) || !!input.threadId || this.threads.has(key)
@@ -229,9 +230,6 @@ export class TerminalService {
           args.push('resume', '--last')
         }
         args.push(
-          // 내부 실행으로 전환되면 PTY 종료 시 작업도 중단되므로 daemon 연결을 강제합니다.
-          '--remote',
-          'unix://',
           '--config',
           'tui.alternate_screen="always"',
           '--config',
@@ -244,9 +242,9 @@ export class TerminalService {
           'tui.notification_condition="always"',
           '--cd',
           input.workspace,
-          '--dangerously-bypass-approvals-and-sandbox',
         )
-        if (attachmentSession) args.push(...attachmentSession.args)
+        // WebSocket 재개는 기존 세션의 권한을 이어받습니다.
+        if (!resuming || !attachmentSession) args.push('--dangerously-bypass-approvals-and-sandbox')
         if (!resuming && this.newSessionArgs) args.push(...await this.newSessionArgs(input.workspace))
         if (input.model) args.push('--model', input.model)
         if (input.effort)
@@ -268,8 +266,15 @@ export class TerminalService {
         ...(process.platform === 'win32' ? ['-NoLogo', '-NoProfile'] : ['-l']),
       )
     }
-    if (this.closed || this.deleting.has(pathKey(input.workspace)))
+    const terminalProxy = !fixture && attachmentSession ? await openCodexTerminalProxy(binary, attachmentSession.config) : undefined
+    if (input.kind === 'codex' && !fixture) {
+      // PTY를 닫아도 daemon에서 실행하는 작업을 유지합니다.
+      args.splice(args[0] === 'resume' ? 2 : 0, 0, ...(terminalProxy?.args ?? ['--remote', 'unix://']))
+    }
+    if (this.closed || this.deleting.has(pathKey(input.workspace))) {
+      terminalProxy?.close()
       throw new Error('작업이 종료되었거나 삭제 중입니다.')
+    }
     const terminal: RunningTerminal = {
       input: { ...input, prompt: undefined, images: undefined },
       taskId: input.taskId,
@@ -286,6 +291,7 @@ export class TerminalService {
       ...process.env,
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
+      ...terminalProxy?.env,
       ...(fixture ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
     }
     if (!fixture) delete env.ELECTRON_RUN_AS_NODE
@@ -294,13 +300,15 @@ export class TerminalService {
       for (const key of Object.keys(env))
         if (key.toUpperCase() === 'PSMODULEPATH') delete env[key]
     }
-    const child = this.spawn(binary, args, {
-      name: 'xterm-256color',
-      cwd: input.workspace,
-      cols: terminal.cols,
-      rows: terminal.rows,
-      env,
-    })
+    let child: pty.IPty
+    try {
+      child = this.spawn(binary, args, {
+        name: 'xterm-256color', cwd: input.workspace, cols: terminal.cols, rows: terminal.rows, env,
+      })
+    } catch (error) {
+      terminalProxy?.close()
+      throw error
+    }
     terminal.process = child
     terminal.pid = child.pid
     terminal.startedAt = Date.now()
@@ -327,6 +335,7 @@ export class TerminalService {
         terminal.running = false
         terminal.exitCode = exitCode
         terminal.process = undefined
+        terminalProxy?.close()
         this.processes.forget(terminal.generation)
         this.emit({
           taskId: input.taskId,

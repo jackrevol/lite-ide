@@ -18,6 +18,15 @@ export type RpcMessage = {
   error?: { message: string }
 }
 
+export function connectCodexProxy(child: ChildProcessWithoutNullStreams): WebSocket {
+  // proxy는 바이트 중계만 하므로 제어 소켓의 WebSocket 핸드셰이크가 필요합니다.
+  return new WebSocket('ws://localhost/', {
+    createConnection: () => Duplex.from({ readable: child.stdout, writable: child.stdin }),
+    handshakeTimeout: 10000,
+    perMessageDeflate: false,
+  })
+}
+
 export async function findCodex(): Promise<string> {
   if (process.env.LITE_IDE_HEADLESS === '1' && process.env.LITE_IDE_TEST_CODEX)
     return process.env.LITE_IDE_TEST_CODEX
@@ -190,13 +199,7 @@ export class CodexClient {
     if (fixture) {
       createInterface({ input: child.stdout }).on('line', receive)
     } else {
-      // proxy는 바이트 중계만 하므로 제어 소켓의 WebSocket 핸드셰이크가 필요합니다.
-      const socket = new WebSocket('ws://localhost/', {
-        createConnection: () =>
-          Duplex.from({ readable: child.stdout, writable: child.stdin }),
-        handshakeTimeout: 10000,
-        perMessageDeflate: false,
-      })
+      const socket = connectCodexProxy(child)
       this.socket = socket
       socket.on('message', (data) => receive(data.toString()))
       socket.on('error', (error) => disconnected(error.message))
