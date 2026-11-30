@@ -68,6 +68,7 @@ test('무시된 파일은 변경 수에서 분리하고 큰 폴더는 나눠 조
   assert.match(await readDiff(root, '.env'), /\+IGNORED_CONTENT/)
   assert.match(await readDiff(root, 'cache/하위/file[1].txt'), /\+중첩 무시 파일/)
   assert.match(await readDiff(root, 'tracked.log'), /-before\n\+after/)
+  assert.equal(await readDiff(root, 'cache/keep.txt'), '')
   assert.equal(git('diff', '--cached'), '')
   assert.equal(git('ls-files', '--error-unmatch', 'tracked.log').trim(), 'tracked.log')
   await assert.rejects(readIgnoredDirectory(root, 'cache/', -1), /목록 위치/)
@@ -80,6 +81,36 @@ test('무시된 파일은 변경 수에서 분리하고 큰 폴더는 나눠 조
   assert.match(await readDiff(root, 'cache/large'), /1MB/)
   await rm(join(root, 'tracked.log'))
   assert.match(await readDiff(root, 'tracked.log'), /deleted file/)
+})
+
+test('무시된 하위 저장소의 파일은 해당 저장소의 HEAD와 비교하고 기록이 없으면 현재 내용을 표시한다', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'lite-ignored-repo-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['--literal-pathspecs', '-C', cwd, ...args], { encoding: 'utf8', windowsHide: true })
+  git(root, 'init', '--initial-branch=main')
+  await writeFile(join(root, '.gitignore'), 'cache/\n', 'utf8')
+  const nested = join(root, 'cache', 'nested')
+  await mkdir(nested, { recursive: true })
+  git(nested, 'init', '--initial-branch=main')
+  await writeFile(join(nested, 'file[1].txt'), 'before\n', 'utf8')
+  git(nested, 'add', '-f', 'file[1].txt')
+  git(nested, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'base')
+  const tracked = 'cache/nested/file[1].txt'
+  assert.equal(await readDiff(root, tracked), 'before\n')
+
+  await writeFile(join(nested, 'file[1].txt'), 'after\n', 'utf8')
+  await writeFile(join(nested, 'file[2].txt'), 'untracked\n', 'utf8')
+  await writeFile(join(nested, '.gitattributes'), '*.txt filter=fixture\n', 'utf8')
+  git(nested, 'config', 'filter.fixture.clean', 'exit 1')
+  git(nested, 'config', 'filter.fixture.required', 'true')
+  assert.ok((await readIgnoredDirectory(root, 'cache/nested/')).entries.some(({ path }) => path === tracked))
+  assert.match(await readDiff(root, tracked), /-before\n\+after/)
+  assert.match(await readDiff(root, 'cache/nested/file[2].txt'), /\+untracked/)
+  assert.equal(git(nested, 'diff', '--cached'), '')
+
+  await rm(join(nested, 'file[1].txt'))
+  assert.match(await readDiff(root, tracked), /deleted file mode[\s\S]*-before/)
 })
 
 test('무시된 폴더의 외부 심볼릭 링크는 내용을 읽거나 펼치지 않는다', async (t) => {

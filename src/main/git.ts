@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { lstat, opendir, readFile, realpath, rmdir, stat } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, opendir, readFile, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   basename,
@@ -24,19 +25,25 @@ import type {
 } from '../shared/types.ts'
 
 const execute = promisify(execFile)
+const maxPreviewBytes = 1024 * 1024
+const diffOptions = ['--no-ext-diff', '--no-textconv', '--no-color']
+const binaryPreview = '바이너리 파일은 diff를 표시할 수 없습니다.'
+const largePreview = '파일이 1MB를 초과하여 미리보기를 생략했습니다.'
+const localGitEnvironment = { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' }
 
 async function git(
   directory: string,
   args: string[],
   timeout = 15_000,
   maxBuffer = 16 * 1024 * 1024,
+  environment?: NodeJS.ProcessEnv,
 ): Promise<string> {
   const { stdout } = await execute('git', ['--literal-pathspecs', '-C', directory, ...args], {
     encoding: 'utf8',
     windowsHide: true,
     timeout,
     maxBuffer,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...environment },
   })
   return stdout
 }
@@ -263,7 +270,7 @@ export async function readDiff(
   directory: string,
   file: string,
 ): Promise<string> {
-  await scopedFile(directory, file, true)
+  const absolute = await scopedFile(directory, file, true)
   const untracked = await git(directory, [
     'ls-files',
     '--others',
@@ -271,37 +278,98 @@ export async function readDiff(
     '--',
     file,
   ])
-  if (untracked.split('\0').includes(file.replaceAll('\\', '/'))) {
-    const absolute = resolve(directory, file)
-    const info = await lstat(absolute)
-    if (info.isSymbolicLink() || !info.isFile()) return '일반 파일이 아닙니다.'
-    const scope = relative(await realpath(directory), await realpath(absolute))
-    if (scope === '..' || scope.startsWith(`..${sep}`) || isAbsolute(scope))
-      throw new Error('프로젝트 내부 파일만 확인할 수 있습니다.')
-    if (info.size > 1024 * 1024)
-      return '파일이 1MB를 초과하여 미리보기를 생략했습니다.'
-    const content = await readFile(absolute, 'utf8')
-    if (content.includes('\0'))
-      return '바이너리 파일은 diff를 표시할 수 없습니다.'
-    return (
-      `diff --git a/${file} b/${file}\nnew file\n--- /dev/null\n+++ b/${file}\n` +
-      content
-        .split('\n')
-        .map((line) => `+${line}`)
-        .join('\n')
-    )
-  }
-  const options = ['--no-ext-diff', '--no-textconv', '--no-color']
+  if (untracked.split('\0').includes(file.replaceAll('\\', '/')))
+    return newFilePreview(file, await readPreviewContent(directory, file))
+  const diff = await readRepositoryDiff(directory, file)
+  if (diff) return diff
+
+  // 바깥 저장소의 ls-files는 무시된 하위 Git 저장소 안의 파일을 반환하지 않습니다.
+  const ignored = await git(directory, ['--no-literal-pathspecs', 'check-ignore', '--', absolute]).catch((cause: { code?: number }) => {
+    if (cause.code === 1) return ''
+    throw cause
+  })
+  return ignored ? readIgnoredFileDiff(directory, file, absolute) : ''
+}
+
+async function readRepositoryDiff(directory: string, file: string): Promise<string> {
   try {
     await git(directory, ['rev-parse', '--verify', 'HEAD'])
   } catch {
     const [staged, unstaged] = await Promise.all([
-      git(directory, ['diff', ...options, '--cached', '--', file]),
-      git(directory, ['diff', ...options, '--', file]),
+      git(directory, ['diff', ...diffOptions, '--cached', '--', file]),
+      git(directory, ['diff', ...diffOptions, '--', file]),
     ])
     return staged + unstaged
   }
-  return git(directory, ['diff', ...options, 'HEAD', '--', file])
+  return git(directory, ['diff', ...diffOptions, 'HEAD', '--', file])
+}
+
+async function readPreviewContent(directory: string, file: string): Promise<Buffer | string> {
+  const absolute = resolve(directory, file)
+  const info = await lstat(absolute)
+  if (!info.isFile()) return '일반 파일이 아닙니다.'
+  await scopedFile(directory, file)
+  if (info.size > maxPreviewBytes) return largePreview
+  const content = await readFile(absolute)
+  return content.includes(0) ? binaryPreview : content
+}
+
+function newFilePreview(file: string, content: Buffer | string): string {
+  if (typeof content === 'string') return content
+  return `diff --git a/${file} b/${file}\nnew file\n--- /dev/null\n+++ b/${file}\n` +
+    content.toString('utf8').split('\n').map((line) => `+${line}`).join('\n')
+}
+
+async function readIgnoredFileDiff(directory: string, file: string, absolute: string): Promise<string> {
+  const content = await readPreviewContent(directory, file).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code === 'ENOENT') return undefined
+    throw cause
+  })
+  if (typeof content === 'string') return content
+
+  const root = await realpath(directory)
+  const parent = await realpath(dirname(absolute)).catch(() => undefined)
+  if (!parent) return ''
+  if (!workspaceContains(root, parent) || relative(root, parent).split(sep).some((part) => part.toLowerCase() === '.git'))
+    throw new Error('프로젝트 내부 파일만 확인할 수 있습니다.')
+  const top = await git(parent, ['rev-parse', '--show-toplevel']).catch(() => '')
+  const nested = top && await realpath(top.replace(/\r?\n$/, '')).catch(() => undefined)
+  if (!nested || pathKey(nested) === pathKey(root) ||
+    !workspaceContains(root, nested) || !workspaceContains(nested, parent))
+    return content ? newFilePreview(file, content) : ''
+
+  const nestedPath = relative(nested, join(parent, basename(absolute))).split(sep).join('/')
+  let before: string | undefined
+  try {
+    before = await git(nested, ['cat-file', 'blob', `HEAD:${nestedPath}`], 15_000, maxPreviewBytes, localGitEnvironment)
+  } catch (cause) {
+    const { code } = cause as { code?: number | string }
+    if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return largePreview
+    if (code !== 128) throw cause
+  }
+  if (before === undefined) return content ? newFilePreview(file, content) : ''
+  if (before.includes('\0')) return binaryPreview
+  if (content?.equals(Buffer.from(before))) return content.toString('utf8') || '변경 사항이 없습니다.'
+
+  // 저장소의 필터를 실행하지 않고 HEAD의 원본과 작업 파일을 비교합니다.
+  const scratch = await mkdtemp(join(tmpdir(), 'lite-ide-diff-'))
+  const path = relative(root, absolute).split(sep).join('/')
+  const oldPath = `a/${path}`
+  const newPath = content ? `b/${path}` : '/dev/null'
+  try {
+    await mkdir(dirname(join(scratch, oldPath)), { recursive: true })
+    await writeFile(join(scratch, oldPath), before, 'utf8')
+    if (content) {
+      await mkdir(dirname(join(scratch, newPath)), { recursive: true })
+      await writeFile(join(scratch, newPath), content)
+    }
+    return await git(scratch, ['diff', '--no-index', '--no-prefix', ...diffOptions, '--', oldPath, newPath]).catch((cause: { code?: number; stdout?: string }) => {
+      if (cause.code === 1 && cause.stdout) return cause.stdout
+      throw cause
+    })
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
 }
 
 export async function createWorktree(

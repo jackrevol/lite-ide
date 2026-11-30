@@ -1507,7 +1507,13 @@ async function checkRepositoryTree(first, second) {
   const localPath = 'overview-local.txt'
   const otherPath = 'overview-other.txt'
   await writeFile(exclude, `${previousExclude}\nignored-ui/\n`, 'utf8')
-  await mkdir(join(first.path, 'ignored-ui', 'nested'), { recursive: true })
+  const nestedRepository = join(first.path, 'ignored-ui', 'nested')
+  await mkdir(nestedRepository, { recursive: true })
+  const nestedGit = (...args) => execFileSync('git', ['--literal-pathspecs', '-C', nestedRepository, ...args], { windowsHide: true })
+  nestedGit('init', '--initial-branch=main')
+  await writeFile(join(first.path, ignoredPath), 'IGNORED_UI_BEFORE\n', 'utf8')
+  nestedGit('add', '-f', 'cache[1].txt')
+  nestedGit('-c', 'user.name=UI Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'ignored fixture')
   await writeFile(join(first.path, ignoredPath), 'IGNORED_UI_CONTENT\n', 'utf8')
   await writeFile(join(project, localPath), 'LOCAL_OVERVIEW_CONTENT\n', 'utf8')
   await writeFile(join(second.path, otherPath), 'OTHER_WORKTREE_CONTENT\n', 'utf8')
@@ -1556,6 +1562,7 @@ async function checkRepositoryTree(first, second) {
       ])
     })
     await file.click()
+    await page.locator('.agent-panel .main-diff').getByText('-IGNORED_UI_BEFORE', { exact: false }).waitFor()
     await page.locator('.agent-panel .main-diff').getByText('+IGNORED_UI_CONTENT', { exact: false }).waitFor()
     await page.getByRole('button', { name: '변경 내용 닫기', exact: true }).click()
     await readyTerminal()

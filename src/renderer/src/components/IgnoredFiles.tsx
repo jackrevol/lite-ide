@@ -63,7 +63,7 @@ export function IgnoredFiles({ files, total, onError, ...props }: IgnoredEntryPr
 }) {
   return <section className="ignored-files" aria-label="Git 무시 파일">
     <h3>무시된 파일·폴더 <span className="count">{total}</span></h3>
-    <p className="ignored-note">Git 비교 기준이 없어 파일 전체를 표시합니다. 폴더는 펼칠 때 읽으며, 검색은 읽은 경로에 적용됩니다.</p>
+    <p className="ignored-note">하위 Git 저장소의 파일은 HEAD와 비교합니다. 비교할 기록이 없으면 현재 내용을 표시합니다. 폴더는 펼칠 때 읽으며, 검색은 읽은 경로에 적용됩니다.</p>
     <WorktreeEntryMenu workspace={props.workspace} label="무시된 항목 동작" onError={onError}
       list={<ul className="file-tree" />}>
       {files.map((file) => <IgnoredEntry key={file.path} {...props} file={file} depth={0} />)}
