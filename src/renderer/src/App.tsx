@@ -838,8 +838,8 @@ export function App() {
                         .filter((task) => task.project === item.path)
                         .map((task) => {
                           const terminal = terminals[task.id]
-                          const startupRunning = startupSnapshots[task.path]?.status === 'running'
-                          const status = workspaceTaskStatus(Object.values(sessions), task.path, window.desktop.platform, terminal)
+                          const status = workspaceTaskStatus(Object.values(sessions), task.path, window.desktop.platform, terminal, startupSnapshots[task.path]?.status)
+                          const startupRunning = status.state === 'startup'
                           const showDelete = ready && !startupRunning && (status.state === 'completed' || !terminal?.running)
                           return (
                           <div className="managed-row" key={task.id}>
@@ -939,7 +939,7 @@ export function App() {
                 tasks={current ? [{
                   id: current.id,
                   title: current.name,
-                  status: workspaceTaskStatus(Object.values(sessions), current.path, window.desktop.platform, terminals[current.id]),
+                  status: workspaceTaskStatus(Object.values(sessions), current.path, window.desktop.platform, terminals[current.id], currentStartup?.status),
                   kind: 'terminal' as const,
                   detail: `${current.path} · 터미널`,
                 }, ...visibleSessions.map((session) => ({

@@ -86,6 +86,15 @@ test('작업 상태를 표시하며 터미널 연결 해제와 셸 전환은 과
   }
 })
 
+test('Startup 스크립트 실행 중에만 작업 탭의 상태를 초기화 표시로 바꾼다', () => {
+  const root = { ...session('parent', terminal.workspace), status: 'running' as const }
+  const startup = { state: 'startup', label: 'Startup 스크립트 실행 중' }
+  assert.deepEqual(workspaceTaskStatus([root], terminal.workspace, 'darwin', undefined, 'running'), startup)
+  assert.deepEqual(workspaceTaskStatus([root], terminal.workspace, 'darwin', terminal, 'running'), startup)
+  for (const status of ['completed', 'failed', 'stopped'] as const)
+    assert.deepEqual(workspaceTaskStatus([root], terminal.workspace, 'darwin', terminal, status), agentSessionStatus(root))
+})
+
 test('터미널이 계속 켜져 있어도 작업 완료·실패·중단을 실행 중과 구분한다', () => {
   const root = session('parent', terminal.workspace)
   for (const state of ['running', 'completed', 'failed', 'interrupted', 'idle', 'waiting'] as const) {

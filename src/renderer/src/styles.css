@@ -445,6 +445,8 @@
 .session-indicator.running > svg { animation: spin 1.2s linear infinite; }
 .session-indicator.completed { color: #75a8ec; }
 .session-indicator.waiting { color: #e5bd46; }
+.session-indicator.startup { color: #7049ad; }
+:root.dark .session-indicator.startup { color: #baa3f0; }
 .attention-tag {
   color: #c09664;
   font-size: 10px;

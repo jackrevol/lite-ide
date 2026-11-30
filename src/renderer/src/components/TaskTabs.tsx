@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react'
 import { Bot, Code2, FileCode2, ListX, Plus, Terminal, X } from 'lucide-react'
-import type { SessionIndicatorStatus } from '../lib/workspace-sessions'
+import type { WorkspaceTaskIndicatorStatus } from '../lib/workspace-sessions'
 import { SessionStatusIndicator } from './SessionStatusIndicator'
 
 type TaskTab = {
   id: string
   title: string
-  status?: SessionIndicatorStatus
+  status?: WorkspaceTaskIndicatorStatus
   kind?: 'terminal' | 'session' | 'subagent' | 'diff'
   detail?: string
   closable?: boolean
@@ -99,13 +99,14 @@ export function TaskTabs({
           <button
             role="tab"
             aria-label={task.title}
+            aria-description={task.status?.state === 'startup' ? task.status.label : undefined}
             aria-selected={selected === task.id}
             aria-controls="agent-task-content"
             id={`task-tab-${task.id}`}
             tabIndex={
               selected === task.id || (!selected && index === 0) ? 0 : -1
             }
-            title={task.detail ?? task.title}
+            title={task.status?.state === 'startup' ? `${task.detail ?? task.title} · ${task.status.label}` : task.detail ?? task.title}
             onClick={() => onSelect(task.id)}
             onKeyDown={(event) => {
               const next =

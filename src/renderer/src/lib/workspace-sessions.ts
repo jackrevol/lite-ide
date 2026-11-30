@@ -1,4 +1,4 @@
-import type { AgentSession, TerminalSnapshot } from '../../../shared/types'
+import type { AgentSession, StartupSnapshot, TerminalSnapshot } from '../../../shared/types'
 import { isFinishedSession, millisecondsPerDay } from '../../../shared/session-tabs.ts'
 
 export function isDismissedSubagentTab(session: AgentSession, dismissedTurn: unknown) {
@@ -17,6 +17,12 @@ export interface SessionIndicatorStatus {
   state: 'disconnected' | 'running' | 'waiting' | 'completed'
   label: '연결 안 됨' | '작업 중' | '질문 대기 중' | '작업 완료됨'
   detail?: string
+}
+
+export type WorkspaceTaskIndicatorStatus = SessionIndicatorStatus | {
+  state: 'startup'
+  label: 'Startup 스크립트 실행 중'
+  detail?: never
 }
 
 const subagentTabPriority = { running: 0, waiting: 1, completed: 2, disconnected: 2 }
@@ -40,7 +46,10 @@ export function workspaceTaskStatus(
   workspace: string,
   platform: string,
   terminal?: TerminalSnapshot,
-): SessionIndicatorStatus {
+  startupStatus?: StartupSnapshot['status'],
+): WorkspaceTaskIndicatorStatus {
+  if (startupStatus === 'running')
+    return { state: 'startup', label: 'Startup 스크립트 실행 중' }
   if (!terminal?.running || terminal.kind !== 'codex')
     return { state: 'disconnected', label: '연결 안 됨' }
   if (terminal.waitingForInput)

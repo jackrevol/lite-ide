@@ -1418,8 +1418,28 @@ async function checkStartupFlow() {
   await waitOutput(disabled.id, 'FIRST_PROMPT_Startup 자동 끔')
   await setScript(win ? "Write-Output 'LONG_STARTUP'; Start-Sleep -Seconds 60" : "printf 'LONG_STARTUP\\n'; sleep 60")
   const stopped = await create('Startup 중지')
+  const startupLabel = 'Startup 스크립트 실행 중'
+  const stoppedTab = page.getByRole('tab', { name: stopped.name, exact: true })
+  const stoppedRow = page.locator('.task-row').and(page.getByTitle(stopped.path, { exact: true }))
+  const startupIcon = { name: startupLabel, exact: true }
+  const tabIndicator = stoppedTab.getByRole('img', startupIcon)
+  const rowIndicator = stoppedRow.getByRole('img', startupIcon)
+  await tabIndicator.locator('svg.lucide-wrench').waitFor()
+  await rowIndicator.waitFor()
+  assert.equal(await stoppedTab.getAttribute('aria-description'), startupLabel)
+  assert.ok((await stoppedTab.getAttribute('title')).includes(startupLabel))
+  const startupTabWidth = (await stoppedTab.boundingBox())?.width
+  await page.locator('.task-row').and(page.getByTitle(disabled.path, { exact: true })).click()
+  const otherTab = page.getByRole('tab', { name: disabled.name, exact: true })
+  await otherTab.waitFor()
+  assert.equal(await otherTab.getByRole('img', startupIcon).count(), 0)
+  assert.equal(await rowIndicator.isVisible(), true)
+  await stoppedRow.click()
   await page.getByRole('button', { name: 'Startup 중지', exact: true }).click()
   await until(async () => (await startup(stopped))?.status === 'stopped', 'Startup 중지')
+  await tabIndicator.waitFor({ state: 'detached' })
+  await rowIndicator.waitFor({ state: 'detached' })
+  assert.equal((await stoppedTab.boundingBox())?.width, startupTabWidth)
   await assertBlocked(stopped)
   await page.screenshot({ path: 'artifacts/startup-stopped.png' })
   // Superset 경로 변수는 자동 실행과 IPC를 통한 수동 재실행 모두에서 전달합니다.
@@ -1446,7 +1466,7 @@ async function checkStartupFlow() {
   await page.evaluate(({ project, path }) => window.desktop.runStartup(project, path), { project, path: superset.path })
   await until(async () => (await startup(superset))?.status === 'completed', 'Superset .sh 수동 실행')
   assert.equal(await readFile(join(superset.path, 'superset-ready.txt'), 'utf8'), '수동 재실행 원본 파일')
-  console.log('Startup UI 검증 통과: 생성→초기화→성공 후 Codex 호출, 백그라운드 완료, 실패·중지 IPC 차단, 앱 복원 후 차단 유지, 최신 스크립트 재시도, 자동 실행 끔, Superset .sh 자동·수동 실행.')
+  console.log('Startup UI 검증 통과: 실행 중 작업 탭·목록의 전용 아이콘, 작업 전환과 중지 후 표시 복원, 초기화 성공 후 Codex 호출, 백그라운드 완료, 실패·중지 IPC 차단, 앱 복원 후 차단 유지, 최신 스크립트 재시도, 자동 실행 끔, Superset .sh 자동·수동 실행.')
 }
 
 async function checkBackgroundRefresh(task) {
