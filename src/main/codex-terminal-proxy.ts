@@ -3,8 +3,10 @@ import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import type { IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { isAbsolute } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
 import { connectCodexProxy } from './codex-client.ts'
+import { pathKey, registeredWorktreeRoot, workspaceContains } from './git.ts'
 
 export const attachmentServerName = 'lite_ide_attachments'
 const tokenEnv = 'LITE_IDE_CODEX_TERMINAL_TOKEN'
@@ -26,7 +28,35 @@ export function configureTerminalAttachments(message: string, attachment: Attach
   return JSON.stringify(request)
 }
 
-export async function openCodexTerminalProxy(binary: string, attachment: AttachmentServerConfig) {
+export function inheritTerminalWorktreeTrust(message: string, workspace: string, root: string): string {
+  const response = JSON.parse(message) as {
+    result?: {
+      config?: { projects?: Record<string, { trust_level?: string } | null> }
+      layers?: { name?: { type?: string }; disabledReason?: string | null }[]
+    }
+  }
+  const projects = response.result?.config?.projects
+  if (!projects || Array.isArray(projects) || typeof projects !== 'object' ||
+    response.result?.layers?.some((layer) => layer.name?.type === 'project' && layer.disabledReason)) return message
+
+  const workspaceKey = pathKey(workspace)
+  const rootKey = pathKey(root)
+  const level = projects[root]?.trust_level ?? Object.entries(projects)
+    .find(([path]) => isAbsolute(path) && pathKey(path) === rootKey)?.[1]?.trust_level
+  if (level !== 'trusted') return message
+  for (const [path, project] of Object.entries(projects)) {
+    if (!isAbsolute(path)) continue
+    if (pathKey(path) === workspaceKey ||
+      (project?.trust_level === 'untrusted' && workspaceContains(path, workspace))) return message
+  }
+
+  // 원본 저장소에 이미 허용된 신뢰를 이 Worktree의 화면 조회에만 반영합니다.
+  projects[workspace] = { trust_level: 'trusted' }
+  return JSON.stringify(response)
+}
+
+export async function openCodexTerminalProxy(binary: string, attachment: AttachmentServerConfig, workspace?: string) {
+  const root = workspace && await registeredWorktreeRoot(workspace).catch(() => undefined)
   const token = randomBytes(32).toString('base64url')
   const server = new WebSocketServer({
     host: '127.0.0.1',
@@ -55,14 +85,34 @@ export async function openCodexTerminalProxy(binary: string, attachment: Attachm
     child.once('exit', disconnect)
     child.stderr.resume()
 
+    const trustReads = new Set<string>()
     terminal.pause()
     terminal.on('message', (data) => {
-      const send = () => codex.send(configureTerminalAttachments(data.toString(), attachment))
+      const message = data.toString()
+      if (root && workspace) {
+        try {
+          const { id, method, params } = JSON.parse(message)
+          if (method === 'config/read' && typeof id === 'string' && id.startsWith('tui-project-trust-read-') &&
+            params?.includeLayers === true && typeof params.cwd === 'string' && isAbsolute(params.cwd) &&
+            pathKey(params.cwd) === pathKey(workspace)) trustReads.add(id)
+        } catch { /* 잘못된 요청은 Codex 서버가 처리합니다. */ }
+      }
+      const send = () => codex.send(configureTerminalAttachments(message, attachment))
       if (codex.readyState === WebSocket.OPEN) send()
       else if (codex.readyState === WebSocket.CONNECTING) codex.once('open', send)
     })
     codex.on('message', (data, binary) => {
-      if (terminal.readyState === WebSocket.OPEN) terminal.send(data, { binary })
+      if (terminal.readyState !== WebSocket.OPEN) return
+      if (root && workspace && trustReads.size && !binary) {
+        try {
+          const message = data.toString()
+          if (trustReads.delete(JSON.parse(message)?.id)) {
+            terminal.send(inheritTerminalWorktreeTrust(message, workspace, root))
+            return
+          }
+        } catch { /* 응답이 예상 형식과 다르면 그대로 전달합니다. */ }
+      }
+      terminal.send(data, { binary })
     })
     codex.once('open', () => terminal.resume())
   })

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import type { IPty } from 'node-pty'
 import { WebSocket } from 'ws'
 import { TerminalService, type PtyFactory } from './terminal-service.ts'
-import { attachmentServerName, configureTerminalAttachments, openCodexTerminalProxy } from './codex-terminal-proxy.ts'
+import { attachmentServerName, configureTerminalAttachments, inheritTerminalWorktreeTrust, openCodexTerminalProxy } from './codex-terminal-proxy.ts'
 import { ProcessService, type ProcessRecord } from './process-service.ts'
 import { pathKey } from './git.ts'
 import type { TerminalEvent } from '../shared/types.ts'
@@ -41,6 +41,25 @@ test('Codex 터미널 프록시는 해당 터미널의 인증 토큰이 없는 �
       resolve()
     })
   }), /401/)
+})
+
+test('원격 Codex의 Worktree 신뢰 조회는 원본의 기존 신뢰만 이어받는다', () => {
+  const root = join(tmpdir(), 'repo')
+  const worktrees = join(tmpdir(), 'repo-worktrees')
+  const workspace = join(worktrees, 'task')
+  const trusted = { trust_level: 'trusted' }
+  const untrusted = { trust_level: 'untrusted' }
+  const response = (projects: object, layers: object[] = []) => JSON.stringify({ id: 1, result: { config: { projects }, layers } })
+  const inherited = inheritTerminalWorktreeTrust(response({ [root]: trusted }), workspace, root)
+  assert.deepEqual(JSON.parse(inherited).result.config.projects, { [root]: trusted, [workspace]: trusted })
+  for (const config of [
+    response({ [root]: untrusted }),
+    response({ [root]: trusted, [workspace]: untrusted }),
+    response({ [root]: trusted, [worktrees]: untrusted }),
+    response({ [root]: trusted, [workspace]: {} }),
+    response({ [root]: trusted }, [{ name: { type: 'project' }, disabledReason: 'restricted' }]),
+    response({ [join(tmpdir(), 'unrelated')]: trusted }),
+  ]) assert.equal(inheritTerminalWorktreeTrust(config, workspace, root), config)
 })
 
 test('새 대화는 resume 없이 브라우저 설정과 첫 요청을 전달하고 재개 시에는 반복하지 않는다', async (t) => {

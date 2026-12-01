@@ -9,6 +9,7 @@ import {
   removeEmptyWorktreeDirectory,
   listBranches,
   requireLinkedWorktree,
+  registeredWorktreeRoot,
   inspectWorktreeDeletion,
   inspectRepository,
   inspectRepositoryOverview,
@@ -32,6 +33,23 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+test('원본 Git 저장소에서 등록이 확인된 Worktree만 신뢰를 이어받을 수 있다', async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'lite-worktree-trust-')))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const root = join(directory, '원본 저장소')
+  const linked = join(directory, 'linked')
+  const unregistered = join(directory, 'unregistered')
+  await Promise.all([mkdir(root), mkdir(unregistered)])
+  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { windowsHide: true })
+  git('init', '--initial-branch=main')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'base')
+  git('worktree', 'add', '-b', 'linked', linked)
+  await writeFile(join(unregistered, '.git'), await readFile(join(linked, '.git')))
+  assert.equal(await registeredWorktreeRoot(linked), await realpath(root))
+  assert.equal(await registeredWorktreeRoot(root), undefined)
+  assert.equal(await registeredWorktreeRoot(unregistered), undefined)
+})
 
 test('무시된 파일은 변경 수에서 분리하고 큰 폴더는 나눠 조회하며 Git 인덱스를 보존한다', async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'lite-ignored-')))

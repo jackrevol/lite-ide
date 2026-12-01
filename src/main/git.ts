@@ -485,6 +485,23 @@ export async function requireLinkedWorktree(directory: string): Promise<void> {
     throw new Error('새 작업을 만들어 전용 Worktree에서 실행해 주세요.')
 }
 
+export async function registeredWorktreeRoot(directory: string): Promise<string | undefined> {
+  const workspace = await realpath(directory)
+  const list = async (cwd: string) => parseWorktrees(await git(cwd, ['worktree', 'list', '--porcelain', '-z']))
+  const [primary] = await list(workspace)
+  if (!primary) return undefined
+  const root = await realpath(primary.path)
+  if (pathKey(root) === pathKey(workspace)) return undefined
+  // 원본 저장소에서 등록을 확인해야 다른 폴더가 복사한 .git 포인터를 신뢰하지 않습니다.
+  const [owner, ...linked] = await list(root)
+  if (!owner || pathKey(await realpath(owner.path)) !== pathKey(root)) return undefined
+  for (const tree of linked) {
+    const path = await realpath(tree.path).catch(() => undefined)
+    if (path && pathKey(path) === pathKey(workspace)) return root
+  }
+  return undefined
+}
+
 export async function listBranches(directory: string): Promise<string[]> {
   const output = await git(directory, [
     'for-each-ref',

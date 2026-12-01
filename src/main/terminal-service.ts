@@ -266,7 +266,7 @@ export class TerminalService {
         ...(process.platform === 'win32' ? ['-NoLogo', '-NoProfile'] : ['-l']),
       )
     }
-    const terminalProxy = !fixture && attachmentSession ? await openCodexTerminalProxy(binary, attachmentSession.config) : undefined
+    const terminalProxy = !fixture && attachmentSession ? await openCodexTerminalProxy(binary, attachmentSession.config, input.workspace) : undefined
     if (input.kind === 'codex' && !fixture) {
       // PTY를 닫아도 daemon에서 실행하는 작업을 유지합니다.
       args.splice(args[0] === 'resume' ? 2 : 0, 0, ...(terminalProxy?.args ?? ['--remote', 'unix://']))
