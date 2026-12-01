@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
-import { ResetAnnouncementPanel } from './ResetAnnouncementPanel'
 import { CodexUsageHistory } from './CodexUsageHistory'
 import type {
   CodexStatus,
@@ -288,7 +287,6 @@ export function CodexUsagePanel({
         </div>
       )}
       <CodexUsageHistory refreshKey={historyRefresh} />
-      <ResetAnnouncementPanel />
     </section>
   )
 }
