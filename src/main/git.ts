@@ -14,6 +14,7 @@ import {
 } from 'node:path'
 import type {
   ChangedFile,
+  SubRepository,
   IgnoredDirectory,
   RepositoryCommit,
   RepositoryBranch,
@@ -132,6 +133,37 @@ export async function inspectRepository(
     ignored: ignored.slice(0, 200),
     totalIgnored: ignored.length,
   }
+}
+
+// Git 메타데이터·의존성 폴더와 심볼릭 링크는 탐색하지 않습니다.
+export async function readSubRepositories(directory: string): Promise<SubRepository[]> {
+  const root = await realpath(directory)
+  const repositories: SubRepository[] = []
+  const excluded = new Set(['.git', 'node_modules', '.codegraph', '.venv', 'vendor'])
+  async function visit(folder: string): Promise<void> {
+    for await (const entry of await opendir(folder)) {
+      if (!entry.isDirectory() || excluded.has(entry.name)) continue
+      const child = join(folder, entry.name)
+      const marker = await lstat(join(child, '.git')).catch((cause: NodeJS.ErrnoException) => {
+        if (cause.code === 'ENOENT') return undefined
+        throw cause
+      })
+      if (marker) {
+        const path = relative(root, child).split(sep).join('/')
+        try {
+          const top = (await git(child, ['rev-parse', '--show-toplevel'])).trim()
+          if (pathKey(await realpath(top)) !== pathKey(child)) continue
+          const changes = parseStatus(await git(child, ['status', '--porcelain=v1', '-z', '--untracked-files=all']))
+          repositories.push({ path, changes: changes.slice(0, 200).map((file) => ({ ...file, path: `${path}/${file.path}` })), totalChanges: changes.length })
+        } catch (cause) {
+          repositories.push({ path, changes: [], totalChanges: 0, error: cause instanceof Error ? cause.message : String(cause) })
+        }
+      }
+      await visit(child)
+    }
+  }
+  await visit(root)
+  return repositories.sort((a, b) => a.path.localeCompare(b.path))
 }
 
 async function scopedFile(directory: string, file: string, allowMissing = false): Promise<string> {
@@ -271,6 +303,13 @@ export async function readDiff(
   file: string,
 ): Promise<string> {
   const absolute = await scopedFile(directory, file, true)
+  // 가장 가까운 하위 저장소에서 조회해야 삭제·스테이징·미추적 파일도 올바르게 비교합니다.
+  let parent = dirname(absolute)
+  while (workspaceContains(directory, parent) && pathKey(parent) !== pathKey(directory)) {
+    const marker = await lstat(join(parent, '.git')).catch(() => undefined)
+    if (marker) return readIgnoredFileDiff(directory, file, absolute)
+    parent = dirname(parent)
+  }
   const untracked = await git(directory, [
     'ls-files',
     '--others',
@@ -328,7 +367,12 @@ async function readIgnoredFileDiff(directory: string, file: string, absolute: st
   if (typeof content === 'string') return content
 
   const root = await realpath(directory)
-  const parent = await realpath(dirname(absolute)).catch(() => undefined)
+  let parentPath = dirname(absolute)
+  let parent = await realpath(parentPath).catch(() => undefined)
+  while (!parent && workspaceContains(root, parentPath) && pathKey(parentPath) !== pathKey(root)) {
+    parentPath = dirname(parentPath)
+    parent = await realpath(parentPath).catch(() => undefined)
+  }
   if (!parent) return ''
   if (!workspaceContains(root, parent) || relative(root, parent).split(sep).some((part) => part.toLowerCase() === '.git'))
     throw new Error('프로젝트 내부 파일만 확인할 수 있습니다.')
@@ -338,7 +382,7 @@ async function readIgnoredFileDiff(directory: string, file: string, absolute: st
     !workspaceContains(root, nested) || !workspaceContains(nested, parent))
     return content ? newFilePreview(file, content) : ''
 
-  const nestedPath = relative(nested, join(parent, basename(absolute))).split(sep).join('/')
+  const nestedPath = relative(nested, absolute).split(sep).join('/')
   let before: string | undefined
   try {
     before = await git(nested, ['cat-file', 'blob', `HEAD:${nestedPath}`], 15_000, maxPreviewBytes, localGitEnvironment)

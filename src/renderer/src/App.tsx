@@ -31,7 +31,7 @@ import { TaskTabs } from './components/TaskTabs'
 import { SessionStatusIndicator } from './components/SessionStatusIndicator'
 import { TaskTerminal } from './components/TaskTerminal'
 import { ChangedFilesTree } from './components/ChangedFilesTree'
-import { IgnoredFiles } from './components/IgnoredFiles'
+import { SubRepositoryDiffs } from './components/SubRepositoryDiffs'
 import { RepositoryTreeDialog } from './components/RepositoryTreeDialog'
 import { StartupPanel } from './components/StartupPanel'
 import { DiffView } from './components/DiffView'
@@ -1101,7 +1101,7 @@ export function App() {
                         {!current?.path
                           ? '전용 Worktree의 변경 사항이 여기에 표시됩니다.'
                           : repository.isGitRepository
-                            ? repository.totalIgnored > 0 ? '무시된 파일·폴더는 아래에서 확인할 수 있습니다.' : '작업 중인 변경 파일이 여기에 표시됩니다.'
+                            ? '작업 중인 변경 파일이 여기에 표시됩니다.'
                             : 'Worktree 연결을 확인하거나 작업 삭제에서 로컬 기록을 정리해 주세요.'}
                       </p>
                     </div>
@@ -1113,7 +1113,7 @@ export function App() {
                       200 / {repository.totalChanges}개 표시
                     </p>
                   )}
-                  {current && repository.totalIgnored > 0 && <IgnoredFiles key={current.path} files={repository.ignored} total={repository.totalIgnored} workspace={current.path} query={fileQuery} selected={selectedFile} onSelect={openDiff} onError={(cause) => setError(errorText(cause))} refresh={refresh} />}
+                  {current && <SubRepositoryDiffs key={current.path} workspace={current.path} query={fileQuery} selected={selectedFile} onSelect={openDiff} onError={(cause) => setError(errorText(cause))} refresh={refresh} />}
                 </div>
                 <footer className="changes-footer">
                   <span

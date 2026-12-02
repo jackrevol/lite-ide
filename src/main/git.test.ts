@@ -16,6 +16,7 @@ import {
   compactRepositoryCommits,
   refreshRepositoryRemotes,
   readIgnoredDirectory,
+  readSubRepositories,
 } from './git.ts'
 import { validateCloneInput } from './clone.ts'
 import { execFileSync, spawn } from 'node:child_process'
@@ -841,4 +842,35 @@ test('Worktree checkout 훅 실패와 시간 초과는 이번 폴더와 브랜�
   await rm(hook)
   const tree = await createWorktree(root, 'feature/retry')
   await removeWorktree(root, tree.path)
+})
+
+test('무시된 서브 레포는 실제 변경만 나열하고 해당 HEAD로 diff를 읽는다', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'lite-sub-repos-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' })
+  git(root, 'init')
+  await writeFile(join(root, '.gitignore'), 'repos/\ncache/\n')
+  await mkdir(join(root, 'cache'))
+  await writeFile(join(root, 'cache', 'ignored.txt'), 'ignored')
+  const child = join(root, 'repos', 'navi-back')
+  await mkdir(child, { recursive: true })
+  git(child, 'init')
+  for (const file of ['modified.txt', 'deleted.txt', 'clean.txt']) await writeFile(join(child, file), 'before\n')
+  await mkdir(join(child, 'removed'))
+  await writeFile(join(child, 'removed', 'deep.txt'), 'deleted directory\n')
+  git(child, 'add', '.')
+  git(child, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'base')
+  await writeFile(join(child, 'modified.txt'), 'after\n')
+  await rm(join(child, 'deleted.txt'))
+  await rm(join(child, 'removed'), { recursive: true })
+  await writeFile(join(child, 'new.txt'), 'new\n')
+  const repos = await readSubRepositories(root)
+  assert.equal(repos.length, 1)
+  assert.equal(repos[0].path, 'repos/navi-back')
+  assert.equal(repos[0].totalChanges, 4)
+  assert.equal(repos[0].changes.some((file) => file.path.endsWith('clean.txt')), false)
+  assert.match(await readDiff(root, 'repos/navi-back/modified.txt'), /-before\n\+after/)
+  assert.match(await readDiff(root, 'repos/navi-back/deleted.txt'), /-before/)
+  assert.match(await readDiff(root, 'repos/navi-back/removed/deep.txt'), /-deleted directory/)
+  assert.match(await readDiff(root, 'repos/navi-back/new.txt'), /\+new/)
 })

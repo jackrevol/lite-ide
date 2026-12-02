@@ -27,6 +27,7 @@ import {
   inspectRepositoryOverview,
   refreshRepositoryRemotes,
   readIgnoredDirectory,
+  readSubRepositories,
   readDiff,
   removeWorktree,
   pathKey,
@@ -803,6 +804,9 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('repository:fetch', async (_event, projectPath: string) =>
     refreshRepositoryRemotes(await requireProject(projectPath)),
+  )
+  ipcMain.handle('repository:sub-repositories', (_event, workspace: unknown) =>
+    readSubRepositories(requireWorkspace(workspace)),
   )
   ipcMain.handle('repository:ignored-directory', async (_event, workspace: unknown, path: string, offset?: number) =>
     readIgnoredDirectory(requireWorkspace(workspace), path, offset),

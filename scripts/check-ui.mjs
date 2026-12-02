@@ -1523,29 +1523,16 @@ async function checkRepositoryTree(first, second) {
   }
   try {
     await page.getByRole('button', { name: '변경 사항 새로고침', exact: true }).click()
-    const ignored = page.locator('.changes-panel').getByRole('region', { name: 'Git 무시 파일', exact: true })
-    const folder = ignored.getByRole('button', { name: 'ignored-ui/', exact: true })
-    const nested = ignored.getByRole('button', { name: 'ignored-ui/nested/', exact: true })
-    const file = ignored.getByRole('button', { name: ignoredPath, exact: true })
-    const menu = page.getByRole('menu', { name: '무시된 항목 동작', exact: true })
+    const subRepos = page.locator('.changes-panel').getByRole('region', { name: '서브 레포 diff', exact: true })
+    const file = subRepos.getByRole('treeitem', { name: ignoredPath, exact: true })
+    await file.waitFor()
+    assert.equal(await subRepos.getByText('무시된 파일·폴더', { exact: true }).count(), 0)
+    const menu = page.getByRole('menu', { name: '변경 파일 동작', exact: true })
     await withFileActionSpy(async (fileActions) => {
-      await folder.click({ button: 'right' })
-      await menu.getByRole('menuitem', { name: '폴더 열기', exact: true }).click()
-      await until(async () => (await fileActions()).length === 1, '무시된 폴더 열기')
-      assert.equal(await folder.getAttribute('aria-expanded'), 'false')
-      await folder.click()
-      await nested.click({ button: 'right' })
-      await menu.getByRole('menuitem', { name: revealMenuLabel, exact: true }).click()
-      await until(async () => (await fileActions()).length === 2, '무시된 하위 폴더 위치 보기')
-      await nested.click()
       await file.press('Shift+F10')
       await menu.getByRole('menuitem', { name: '파일 열기', exact: true }).click()
-      await until(async () => (await fileActions()).length === 3, '무시된 하위 파일 열기')
-      assert.deepEqual(await fileActions(), [
-        ['open', join(first.path, 'ignored-ui')],
-        ['reveal', join(first.path, 'ignored-ui', 'nested')],
-        ['open', join(first.path, ignoredPath)],
-      ])
+      await until(async () => (await fileActions()).length === 1, '서브 레포 변경 파일 열기')
+      assert.deepEqual(await fileActions(), [['open', join(first.path, ignoredPath)]])
     })
     await file.click()
     await page.locator('.agent-panel .main-diff').getByText('-IGNORED_UI_BEFORE', { exact: false }).waitFor()

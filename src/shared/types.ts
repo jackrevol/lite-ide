@@ -119,6 +119,13 @@ export interface RepositorySnapshot {
   totalIgnored: number
 }
 
+export interface SubRepository {
+  path: string
+  changes: ChangedFile[]
+  totalChanges: number
+  error?: string
+}
+
 export interface IgnoredDirectory {
   entries: ChangedFile[]
   hasMore: boolean
@@ -214,6 +221,7 @@ export interface DesktopApi {
   inspectRepository(projectPath: string): Promise<RepositorySnapshot>
   inspectRepositoryOverview(projectPath: string): Promise<RepositoryOverview>
   refreshRepositoryRemotes(projectPath: string): Promise<void>
+  readSubRepositories(workspace: string): Promise<SubRepository[]>
   readIgnoredDirectory(workspace: string, path: string, offset?: number): Promise<IgnoredDirectory>
   inspectWorktreeDeletion(
     projectPath: string,
