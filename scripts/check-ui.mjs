@@ -112,6 +112,20 @@ async function withFileActionSpy(run) {
 async function terminalText() {
   return page.locator('.xterm-accessibility-tree:visible').innerText()
 }
+async function checkTerminalWheel() {
+  await command('/scrollback')
+  await waitScreen('SCROLLBACK_100')
+  const terminal = page.locator('.task-terminal-slot:not([hidden]) .terminal-host')
+  const firstRow = terminal.locator('.xterm-accessibility-tree [aria-posinset]').first()
+  const position = async () => Number(await firstRow.getAttribute('aria-posinset'))
+  const bottom = await position()
+  await terminal.hover()
+  await page.mouse.wheel(0, -120)
+  await until(async () => await position() < bottom, '휠로 터미널 출력 위로 이동')
+  assert.ok(bottom - await position() >= 5, '휠 한 번에 최소 다섯 줄 이동')
+  await page.mouse.wheel(0, 120)
+  await until(async () => await position() === bottom, '휠로 터미널 출력 맨 아래 복귀')
+}
 async function checkFileAttachments(task) {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
   const before = await snapshot(task.id)
@@ -603,6 +617,7 @@ try {
   assert.equal(await page.locator('.task-row').count(), 1)
   assert.equal(await page.locator('.managed-row .row-action').count(), 1)
   const firstGeneration = (await snapshot(first.id)).generation
+  await checkTerminalWheel()
   const unique = 'PTY_ONLY_ONCE_TEST'
   await command(unique)
   await waitOutput(first.id, 'OK')
@@ -1357,7 +1372,9 @@ async function checkStartupFlow() {
   const failed = await create('Startup 실패')
   await until(async () => (await startup(failed))?.status === 'failed', 'Startup 실패')
   await assertBlocked(failed)
-  await page.getByText(/초기화가 완료되지 않아 에이전트를 시작하지 않았습니다/).waitFor()
+  await page.getByText('프로젝트의 Startup 스크립트가 완료되지 않아 에이전트를 시작하지 않았습니다.', { exact: true }).waitFor()
+  await page.getByText(`프로젝트 스크립트 · ${scriptPath}`, { exact: true }).waitFor()
+  await page.getByLabel('Startup 로그', { exact: true }).filter({ hasText: 'STARTUP_FAILED' }).waitFor()
   await page.screenshot({ path: 'artifacts/startup-failed.png' })
   await app.close()
   app = await launch()
@@ -1365,7 +1382,7 @@ async function checkStartupFlow() {
   observeErrors(page)
   page.setDefaultTimeout(15000)
   await page.getByRole('tab', { name: 'Startup 실패', exact: true }).waitFor()
-  await page.getByText(/초기화가 완료되지 않아 에이전트를 시작하지 않았습니다/).waitFor()
+  await page.getByText('프로젝트의 Startup 스크립트가 완료되지 않아 에이전트를 시작하지 않았습니다.', { exact: true }).waitFor()
   assert.equal((await startup(failed)).status, 'stopped')
   await assertBlocked(failed)
   await setScript(win ? "Write-Output 'LATEST_SCRIPT_RECOVERED'" : "printf 'LATEST_SCRIPT_RECOVERED\\n'", true, failed.path)
@@ -1390,8 +1407,10 @@ async function checkStartupFlow() {
   const startupIcon = { name: startupLabel, exact: true }
   const tabIndicator = stoppedTab.getByRole('img', startupIcon)
   const rowIndicator = stoppedRow.getByRole('img', startupIcon)
+  const skipStartup = page.getByRole('button', { name: '초기화 건너뛰고 시작', exact: true })
   await tabIndicator.locator('svg.lucide-wrench').waitFor()
   await rowIndicator.waitFor()
+  assert.equal(await skipStartup.count(), 0)
   assert.equal(await stoppedTab.getAttribute('aria-description'), startupLabel)
   assert.ok((await stoppedTab.getAttribute('title')).includes(startupLabel))
   const startupTabWidth = (await stoppedTab.boundingBox())?.width
@@ -1408,6 +1427,10 @@ async function checkStartupFlow() {
   assert.equal((await stoppedTab.boundingBox())?.width, startupTabWidth)
   await assertBlocked(stopped)
   await page.screenshot({ path: 'artifacts/startup-stopped.png' })
+  await skipStartup.click()
+  await readyTerminal()
+  await waitOutput(stopped.id, 'FIRST_PROMPT_Startup 중지')
+  assert.equal((await startup(stopped)).status, 'skipped')
   // Superset 경로 변수는 자동 실행과 IPC를 통한 수동 재실행 모두에서 전달합니다.
   const supersetPath = './.superset/setup.sh'
   await mkdir(join(project, '.superset'), { recursive: true })
@@ -1432,7 +1455,7 @@ async function checkStartupFlow() {
   await page.evaluate(({ project, path }) => window.desktop.runStartup(project, path), { project, path: superset.path })
   await until(async () => (await startup(superset))?.status === 'completed', 'Superset .sh 수동 실행')
   assert.equal(await readFile(join(superset.path, 'superset-ready.txt'), 'utf8'), '수동 재실행 원본 파일')
-  console.log('Startup UI 검증 통과: 실행 중 작업 탭·목록의 전용 아이콘, 작업 전환과 중지 후 표시 복원, 초기화 성공 후 Codex 호출, 백그라운드 완료, 실패·중지 IPC 차단, 앱 복원 후 차단 유지, 최신 스크립트 재시도, 자동 실행 끔, Superset .sh 자동·수동 실행.')
+  console.log('Startup UI 검증 통과: 초기화 성공 후 Codex 시작, 실패한 스크립트 경로와 로그 표시, 실패·중지 시 Codex 차단, 앱 복원 후 재시도, 작업별 초기화 건너뛰기, 자동 실행 설정, Superset 스크립트 호환.')
 }
 
 async function checkBackgroundRefresh(task) {

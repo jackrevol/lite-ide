@@ -72,7 +72,10 @@ function run(command) {
     process.stdout.write('model: fixture-model\r\n')
   else if (command === '/status')
     process.stdout.write(`cwd: ${process.cwd()}\r\n`)
-  else if (command === '/slow') {
+  else if (command === '/scrollback') {
+    const lines = Array.from({ length: 100 }, (_, index) => `SCROLLBACK_${index + 1}\r\n`)
+    process.stdout.write(lines.join(''))
+  } else if (command === '/slow') {
     timer = setInterval(() => process.stdout.write('working\r\n'), 100)
     return
   } else if (command.startsWith('write ')) {

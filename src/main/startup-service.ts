@@ -46,19 +46,27 @@ export class StartupService {
   snapshot(workspace: string): StartupSnapshot | null {
     const value = this.executions.get(pathKey(workspace))?.snapshot
     return value ? { ...value } : this.required.has(pathKey(workspace))
-      ? { workspace, status: 'stopped', output: '', startedAt: 0, revision: 0, error: '초기화가 완료되지 않았습니다. Startup을 다시 실행해 주세요.' } : null
+      ? { workspace, status: 'stopped', output: '', startedAt: 0, revision: 0 } : null
   }
   async ready() { await this.loaded }
   async requireReady(workspace: string) {
     await this.loaded
     await this.queue.catch(() => {})
     if ([...this.required].some((directory) => workspaceContains(directory, workspace)))
-      throw new Error('Startup 스크립트가 성공적으로 완료된 후 에이전트를 시작할 수 있습니다.')
+      throw new Error('Startup 스크립트를 성공적으로 완료하거나 건너뛴 후 에이전트를 시작할 수 있습니다.')
   }
   private async save() {
     await mkdir(dirname(this.file), { recursive: true })
     await writeFile(`${this.file}.tmp`, JSON.stringify({ attempted: [...this.attempted], required: [...this.required] }), 'utf8')
     await rename(`${this.file}.tmp`, this.file)
+  }
+  private async clearRequirement(key: string) {
+    if (!this.required.delete(key)) return
+    try { await this.save() }
+    catch (error) {
+      this.required.add(key)
+      throw error
+    }
   }
   async initialize(workspace: string, scriptPath: string, projectRoot = workspace) {
     const initialize = this.queue.catch(() => {}).then(async () => {
@@ -79,13 +87,14 @@ export class StartupService {
       if ([...this.deleting].some((root) => workspaceContains(root, workspace))) throw new Error('삭제 중인 작업입니다.')
       const existing = this.snapshot(workspace)
       if (existing?.status === 'running') return existing
-      if (!scriptPath.trim() || (automatic && this.attempted.has(key))) return existing
+      if (!scriptPath.trim()) return null
+      if (automatic && this.attempted.has(key)) return existing
       // 실행 전 기록을 저장해 창 새로고침과 앱 재시작으로 중복 실행되지 않도록 합니다.
       this.attempted.add(key)
       this.required.add(key)
       await this.save()
       if (this.closed || [...this.deleting].some((root) => workspaceContains(root, workspace))) throw new Error('작업을 종료 중입니다.')
-      const snapshot: StartupSnapshot = { workspace, status: 'running', output: '', startedAt: Math.max(Date.now(), (existing?.startedAt ?? 0) + 1), revision: 0 }
+      const snapshot: StartupSnapshot = { workspace, scriptPath, status: 'running', output: '', startedAt: Math.max(Date.now(), (existing?.startedAt ?? 0) + 1), revision: 0 }
       let scriptFile: string
       const win = process.platform === 'win32'
       let powershellScript = false
@@ -134,7 +143,6 @@ export class StartupService {
       child.stderr?.on('data', append)
       child.on('error', (error) => {
         snapshot.error = error.message
-        snapshot.status = 'failed'
         publish()
       })
       child.on('close', (code) => {
@@ -143,11 +151,8 @@ export class StartupService {
         // 성공 기록 저장까지 마친 후에만 렌더러가 에이전트를 시작할 수 있습니다.
         const completed = this.queue.catch(() => {}).then(async () => {
           if (status === 'completed') {
-            this.required.delete(key)
-            try { await this.save() }
+            try { await this.clearRequirement(key) }
             catch (error) {
-              this.required.add(key)
-              snapshot.status = 'failed'
               snapshot.error = `초기화 완료 기록 저장 실패: ${String(error)}`
             }
           }
@@ -159,6 +164,24 @@ export class StartupService {
         void completed.finally(finish)
       })
       publish()
+      return { ...snapshot }
+    })
+    this.queue = operation
+    return operation
+  }
+  skip(workspace: string): Promise<StartupSnapshot> {
+    const operation = this.queue.catch(() => {}).then(async () => {
+      await this.loaded
+      if (this.closed || [...this.deleting].some((root) => workspaceContains(root, workspace))) throw new Error('작업을 종료 중입니다.')
+      const existing = this.snapshot(workspace)
+      if (!existing) throw new Error('건너뛸 Startup 실행이 없습니다.')
+      if (existing.status === 'running') throw new Error('실행 중인 Startup 스크립트를 먼저 중지해 주세요.')
+      const key = pathKey(workspace)
+      if (!this.required.has(key)) return existing
+      await this.clearRequirement(key)
+      const snapshot: StartupSnapshot = { ...existing, status: 'skipped', revision: existing.revision + 1 }
+      this.executions.set(key, { snapshot, stopping: false, exited: Promise.resolve() })
+      this.emit({ ...snapshot })
       return { ...snapshot }
     })
     this.queue = operation

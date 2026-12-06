@@ -10,6 +10,7 @@ import type {
 const api: DesktopApi = {
   platform: process.platform,
   runStartup: (project, workspace, automatic) => ipcRenderer.invoke('startup:run', project, workspace, automatic),
+  skipStartup: (project, workspace) => ipcRenderer.invoke('startup:skip', project, workspace),
   stopStartup: (workspace) => ipcRenderer.invoke('startup:stop', workspace),
   startupSnapshot: (workspace) => ipcRenderer.invoke('startup:snapshot', workspace),
   onStartup: (listener) => {

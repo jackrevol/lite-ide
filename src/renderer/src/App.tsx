@@ -69,6 +69,8 @@ const emptyRepository: RepositorySnapshot = {
 }
 const errorText = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause)
+const isStartupBlocking = (snapshot: StartupSnapshot | null | undefined) =>
+  !!snapshot && snapshot.status !== 'completed' && snapshot.status !== 'skipped'
 const sameRepository = (a: RepositorySnapshot, b: RepositorySnapshot) =>
   JSON.stringify(a) === JSON.stringify(b)
 const samePath = (a: string, b: string) => {
@@ -153,7 +155,7 @@ export function App() {
   const selectedFile = current ? selectedFiles[current.path] ?? '' : ''
   const currentStartup = current ? startupSnapshots[current.path] : null
   const startupChecked = !!current && Object.hasOwn(startupSnapshots, current.path)
-  const startupBlocked = !!currentStartup && currentStartup.status !== 'completed'
+  const startupBlocked = isStartupBlocking(currentStartup)
 
   const receiveStartup = useCallback((snapshot: StartupSnapshot | null, workspace: string) => {
     const existing = startupStateRef.current[workspace]
@@ -161,7 +163,7 @@ export function App() {
     startupStateRef.current = { ...startupStateRef.current, [workspace]: snapshot }
     setStartupSnapshots(startupStateRef.current)
     const taskId = autoStartTasks.current.get(workspace)
-    if (taskId && (!snapshot || snapshot.status === 'completed')) {
+    if (taskId && !isStartupBlocking(snapshot)) {
       autoStartTasks.current.delete(workspace)
       setMountedTasks((previous) => previous.includes(taskId) ? previous : [...previous, taskId])
     }
@@ -979,7 +981,7 @@ export function App() {
                   </div>
                 )}
                 {sessionError && <div className="session-observation-error" role="status">세션 관찰 실패: {sessionError}</div>}
-                {current && !activeDiff && startupChecked && startupBlocked && <StartupPanel key={`startup:${current.path}`} workspace={current.path} project={current.project} snapshot={currentStartup ?? null} blocked={startupBlocked} onRun={() => { if (startupBlocked) autoStartTasks.current.set(current.path, current.id) }}
+                {current && currentStartup && !activeDiff && startupBlocked && <StartupPanel key={`startup:${current.path}`} workspace={current.path} project={current.project} snapshot={currentStartup} onContinue={() => { autoStartTasks.current.set(current.path, current.id) }}
                   onSnapshot={(snapshot) => receiveStartup(snapshot, snapshot.workspace)} onError={setError} />}
                 {state.tasks.filter((task) => mountedTasks.includes(task.id)).map((task) => (
                   <div className="task-terminal-slot" key={`terminal:${task.id}`} hidden={task.id !== current?.id || !!activeDiff || !!selectedSession || startupBlocked}>

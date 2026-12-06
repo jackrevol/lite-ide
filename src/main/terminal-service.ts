@@ -235,6 +235,8 @@ export class TerminalService {
           '--config',
           'tui.fullscreen_transcript=true',
           '--config',
+          'tui.mouse_scroll_speed=2.0',
+          '--config',
           'tui.notifications=["approval-requested","plan-mode-prompt","async-question"]',
           '--config',
           'tui.notification_method="osc9"',

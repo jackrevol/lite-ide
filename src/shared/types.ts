@@ -168,6 +168,7 @@ export interface RepositoryOverview {
 export interface DesktopApi {
   platform: string
   runStartup(projectPath: string, workspace: string, automatic?: boolean): Promise<StartupSnapshot | null>
+  skipStartup(projectPath: string, workspace: string): Promise<StartupSnapshot>
   stopStartup(workspace: string): Promise<void>
   startupSnapshot(workspace: string): Promise<StartupSnapshot | null>
   onStartup(listener: (snapshot: StartupSnapshot) => void): () => void
@@ -273,7 +274,8 @@ export interface ProjectDefaults {
 }
 export interface StartupSnapshot {
   workspace: string
-  status: 'running' | 'completed' | 'failed' | 'stopped'
+  status: 'running' | 'completed' | 'failed' | 'stopped' | 'skipped'
+  scriptPath?: string
   output: string
   startedAt: number
   revision: number

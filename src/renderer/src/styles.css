@@ -1020,6 +1020,7 @@
 .startup-panel { flex-shrink: 0; border-bottom: 1px solid var(--border); font-size: 11px; }
 .startup-heading { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; gap: 10px; }
 .startup-heading button { display: flex; align-items: center; gap: 6px; padding: 3px; color: var(--muted-foreground); }
+.startup-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .startup-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .startup-details { padding: 4px 16px 12px; }
 .startup-details p { line-height: 1.7; margin: 6px 0; }

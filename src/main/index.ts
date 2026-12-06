@@ -431,9 +431,7 @@ app.whenReady().then(() => {
     await startups!.ready()
     return startups!.snapshot(requireWorkspace(path))
   })
-  ipcMain.handle('startup:run', async (event, projectPath: string, path: string, automatic?: boolean) => {
-    requireTerminalSender(event)
-    if (automatic !== undefined && typeof automatic !== 'boolean') throw new Error('잘못된 Startup 실행 옵션입니다.')
+  async function requireStartupWorkspace(projectPath: string, path: string) {
     if (updates?.snapshot().status === 'installing') throw new Error('업데이트 설치를 시작하고 있습니다.')
     const directory = await requireProject(projectPath)
     const workspace = requireWorkspace(path)
@@ -441,9 +439,21 @@ app.whenReady().then(() => {
     if (!repository.worktrees.some((tree) => pathKey(tree.path) === pathKey(workspace)))
       throw new Error('이 프로젝트에 연결된 Worktree를 선택해 주세요.')
     await requireLinkedWorktree(workspace)
+    return { directory, workspace }
+  }
+  ipcMain.handle('startup:run', async (event, projectPath: string, path: string, automatic?: boolean) => {
+    requireTerminalSender(event)
+    if (automatic !== undefined && typeof automatic !== 'boolean') throw new Error('잘못된 Startup 실행 옵션입니다.')
+    const { directory, workspace } = await requireStartupWorkspace(projectPath, path)
     const defaults = (await settings.get()).projects[pathKey(directory)]
     if (updates?.snapshot().status === 'installing') throw new Error('업데이트 설치를 시작하고 있습니다.')
     return startups!.run(workspace, defaults?.startupScriptPath ?? '', automatic, directory)
+  })
+  ipcMain.handle('startup:skip', async (event, projectPath: string, path: string) => {
+    requireTerminalSender(event)
+    const { workspace } = await requireStartupWorkspace(projectPath, path)
+    if (updates?.snapshot().status === 'installing') throw new Error('업데이트 설치를 시작하고 있습니다.')
+    return startups!.skip(workspace)
   })
   ipcMain.handle('startup:stop', (event, path: string) => {
     requireTerminalSender(event)

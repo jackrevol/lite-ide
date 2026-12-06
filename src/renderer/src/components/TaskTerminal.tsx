@@ -113,6 +113,7 @@ export function TaskTerminal({
       lineHeight: 1.35,
       cursorBlink: false,
       scrollback: 10000,
+      scrollSensitivity: 2,
       theme: palette(theme),
       screenReaderMode: true,
       allowProposedApi: false,

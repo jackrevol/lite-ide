@@ -176,6 +176,42 @@ test('셸 오류와 외부 명령 실패를 성공으로 처리하지 않는다'
   }
 })
 
+test('실행 중에는 건너뛰기를 거부하고 복원한 미완료 작업만 건너뛴다', async () => {
+  const { root, workspace, file, service } = await fixture()
+  const second = join(root, 'second')
+  await mkdir(second)
+  try {
+    const path = await saveScript(workspace, win ? 'Start-Sleep -Seconds 60' : 'sleep 60')
+    await service.initialize(workspace, path)
+    await assert.rejects(service.skip(workspace), /먼저 중지/)
+    await service.stop(workspace)
+    await service.initialize(second, path)
+    await service.close()
+
+    const restored = new StartupService(file, () => {})
+    try {
+      await assert.rejects(restored.requireReady(workspace), /Startup/)
+      await mkdir(`${file}.tmp`)
+      await assert.rejects(restored.skip(workspace))
+      await assert.rejects(restored.requireReady(workspace), /Startup/)
+      await rm(`${file}.tmp`, { recursive: true })
+      assert.equal((await restored.skip(workspace)).status, 'skipped')
+      await restored.requireReady(workspace)
+      await assert.rejects(restored.requireReady(second), /Startup/)
+    } finally { await restored.close() }
+
+    const restarted = new StartupService(file, () => {})
+    try {
+      await restarted.requireReady(workspace)
+      assert.equal(await restarted.run(workspace, path, true), null)
+      await assert.rejects(restarted.requireReady(second), /Startup/)
+    } finally { await restarted.close() }
+  } finally {
+    await service.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('중지 및 삭제 실패 후 초기화 gate와 중복 방지를 유지하고 종료 시 실행을 정리한다', async () => {
   const { root, workspace, file, service } = await fixture()
   try {

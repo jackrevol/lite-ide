@@ -322,6 +322,7 @@ test('터미널은 작업 경로당 하나이며 입력을 에코하지 않고 �
     assert.ok(!children[0].args.includes('--no-alt-screen'))
     assert.ok(children[0].args.includes('tui.alternate_screen="always"'))
     assert.ok(children[0].args.includes('tui.fullscreen_transcript=true'))
+    assert.ok(children[0].args.includes('tui.mouse_scroll_speed=2.0'))
     service.write('one', 'echo once\r')
     assert.deepEqual(children[0].writes, ['echo once\r'])
     assert.equal(events.length, 0)
