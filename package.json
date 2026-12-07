@@ -1,6 +1,6 @@
 {
   "name": "lite-ide",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "private": true,
   "description": "A minimal desktop workspace for Codex",
   "author": "jackrevol",
@@ -34,6 +34,7 @@
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "6.1.2",
     "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-web-links": "0.12.0",
     "@xterm/xterm": "6.0.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",

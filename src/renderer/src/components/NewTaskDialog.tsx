@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent } from 'react'
 import type { TerminalSnapshot, CodexStatus, Project, TaskAgentSettings, Worktree } from '../../../shared/types'
 import type { WorkspaceTask } from '../lib/workspace-state'
 import { Button } from './ui/button'
 import { BaseBranchSelect, useBranches } from './BaseBranchSelect'
 import { AttachmentControls } from './AttachmentControls'
-import { useTerminalAttachments } from '../lib/use-terminal-attachments'
+import { clipboardFiles, useTerminalAttachments } from '../lib/use-terminal-attachments'
 import { invalidAgentLimit, TaskAgentFields, taskAgentForm, taskAgentSettings } from './TaskAgentFields'
 
 export function NewTaskDialog({
@@ -106,6 +106,24 @@ export function NewTaskDialog({
     if (!files.length || submitting.current || created.current) return
     if (advancedSettings.current) advancedSettings.current.open = true
     void attachments.addFiles(files)
+  }
+
+  function pasteRequirementFiles(event: ClipboardEvent<HTMLElement>) {
+    if (submitting.current || created.current) return
+    const files = clipboardFiles(event.clipboardData)
+    if (!files.length && event.clipboardData.getData('text/plain')) return
+    event.preventDefault()
+    if (event.currentTarget === requirementsInput.current && !requirementsInput.current.readOnly) {
+      requirementsSelection.current = {
+        start: requirementsInput.current.selectionStart,
+        end: requirementsInput.current.selectionEnd,
+      }
+    }
+    if (files.length) addRequirementFiles(files)
+    else {
+      if (advancedSettings.current) advancedSettings.current.open = true
+      void attachments.pasteClipboard()
+    }
   }
 
   async function submit() {
@@ -262,13 +280,7 @@ export function NewTaskDialog({
                   }
                 }
               }}
-              onPaste={(event) => {
-                const files = Array.from(event.clipboardData.files)
-                if (files.length) {
-                  event.preventDefault()
-                  addRequirementFiles(files)
-                }
-              }}
+              onPaste={pasteRequirementFiles}
               onDragOver={(event) => {
                 if (event.dataTransfer.types.includes('Files')) event.preventDefault()
               }}
@@ -322,13 +334,7 @@ export function NewTaskDialog({
                   event.preventDefault()
                   addRequirementFiles(Array.from(event.dataTransfer.files))
                 }}
-                onPaste={(event) => {
-                  const files = Array.from(event.clipboardData.files)
-                  if (files.length) {
-                    event.preventDefault()
-                    addRequirementFiles(files)
-                  }
-                }}
+                onPaste={pasteRequirementFiles}
               >
                 <AttachmentControls attachments={attachments} disabled={pending || !!created.current} onInserted={() => {}} />
               </div>

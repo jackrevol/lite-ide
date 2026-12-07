@@ -60,7 +60,9 @@ for (const [folder, id, date, model, input, output] of [
 }
 const launch = (environment = {}) =>
   electron.launch({
-    args: [resolve('out/main/index.js')],
+    ...(process.env.LITE_IDE_TEST_EXECUTABLE
+      ? { executablePath: process.env.LITE_IDE_TEST_EXECUTABLE, args: [] }
+      : { args: [resolve('out/main/index.js')] }),
     env: {
       ...process.env,
       LITE_IDE_HEADLESS: '1',
@@ -125,6 +127,58 @@ async function checkTerminalWheel() {
   assert.ok(bottom - await position() >= 5, '휠 한 번에 최소 다섯 줄 이동')
   await page.mouse.wheel(0, 120)
   await until(async () => await position() === bottom, '휠로 터미널 출력 맨 아래 복귀')
+}
+async function checkTerminalLinks() {
+  await app.evaluate(({ shell }) => {
+    globalThis.originalOpenExternal = shell.openExternal
+    globalThis.openedTerminalLinks = []
+    shell.openExternal = async (url) => { globalThis.openedTerminalLinks.push(url) }
+  })
+  const opened = () => app.evaluate(() => globalThis.openedTerminalLinks)
+  const dialogs = []
+  const dismissDialog = async (dialog) => {
+    dialogs.push(dialog.type())
+    await dialog.dismiss()
+  }
+  page.on('dialog', dismissDialog)
+  try {
+    await command('/links')
+    const point = async (text, ratio = 0.5) => {
+      await waitScreen(text)
+      const row = page.locator('.xterm-accessibility-tree:visible > div').filter({ hasText: text })
+      const { x, y, width, height } = await row.boundingBox()
+      return { x: x + width * ratio, y: y + height / 2 }
+    }
+    const oscUrl = 'https://example.com/osc'
+    const osc = await point('OSC hyperlink')
+    await page.getByRole('button', { name: '설정', exact: true }).focus()
+    await page.mouse.click(osc.x, osc.y)
+    await until(async () => dialogs.length > 0 || (await opened()).includes(oscUrl), 'OSC 링크 한 번 클릭으로 열기')
+    assert.deepEqual(dialogs, [], 'OSC 링크 클릭 시 확인창이 없어야 합니다.')
+    const plainUrl = 'http://localhost:3000/plain?from=terminal'
+    const plain = await point(plainUrl)
+    const start = await point(plainUrl, 0.2)
+    await page.mouse.move(start.x, start.y)
+    await page.mouse.down()
+    await page.mouse.move(plain.x, plain.y, { steps: 5 })
+    await page.mouse.up()
+    await page.mouse.click(plain.x, plain.y, { button: 'right' })
+    assert.deepEqual(await opened(), [oscUrl])
+    await page.mouse.click(plain.x, plain.y)
+    await until(async () => dialogs.length > 0 || (await opened()).includes(plainUrl), '일반 URL 한 번 클릭으로 열기')
+    assert.deepEqual(dialogs, [], '일반 URL 클릭 시 확인창이 없어야 합니다.')
+    const local = await point('Local file hyperlink')
+    await page.mouse.click(local.x, local.y)
+    assert.deepEqual(await opened(), [oscUrl, plainUrl])
+    console.log('터미널 링크 검증 통과: OSC 링크와 일반 URL은 한 번 클릭으로 열리고, 드래그·우클릭·로컬 파일 링크는 브라우저를 열지 않습니다.')
+  } finally {
+    page.off('dialog', dismissDialog)
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = globalThis.originalOpenExternal
+      delete globalThis.originalOpenExternal
+      delete globalThis.openedTerminalLinks
+    })
+  }
 }
 async function checkFileAttachments(task) {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
@@ -217,7 +271,9 @@ async function checkFileAttachments(task) {
   }, png)
   try {
     await input.focus()
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+v' : 'Control+v')
+    await input.evaluate((textarea) => {
+      textarea.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: new DataTransfer() }))
+    })
     await page.keyboard.type(' clipboard tail')
     await ready(1)
     const [image] = await page.evaluate((target) => window.desktop.listAttachments(target), target)
@@ -409,6 +465,11 @@ try {
     assert.deepEqual(errors, [])
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), false)
     console.log('설정 화면 숨김 UI 검증 통과')
+  } else if (process.argv.includes('--links-only')) {
+    await setupFocusedTerminal()
+    await checkTerminalLinks()
+    assert.deepEqual(errors, [])
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), false)
   } else if (process.argv.includes('--attachments-only')) {
     const task = await setupFocusedTerminal()
     await checkFileAttachments(task)
@@ -618,6 +679,7 @@ try {
   assert.equal(await page.locator('.managed-row .row-action').count(), 1)
   const firstGeneration = (await snapshot(first.id)).generation
   await checkTerminalWheel()
+  await checkTerminalLinks()
   const unique = 'PTY_ONLY_ONCE_TEST'
   await command(unique)
   await waitOutput(first.id, 'OK')
@@ -1319,14 +1381,32 @@ async function checkStartupFlow() {
     await dialog.getByText('고급 설정', { exact: true }).click()
     await dialog.getByRole('textbox', { name: '새 작업 이름', exact: true }).fill(name)
     await dialog.getByRole('textbox', { name: '목적', exact: true }).fill('초기화 후 요청 전달')
-    await dialog.getByRole('textbox', { name: '요구사항', exact: true }).fill(`FIRST_PROMPT_${name}`)
+    const requirements = dialog.getByRole('textbox', { name: '요구사항', exact: true })
+    await requirements.fill(`FIRST_PROMPT_${name}`)
     if (name === 'Startup 성공' || name === 'Startup 실패') {
       const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
-      await dialog.locator('input[type="file"]').setInputFiles([
-        { name: '첫 요청 설명.md', mimeType: 'text/markdown', buffer: Buffer.from('초기 첨부 내용') },
-        { name: '첫 이미지.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') },
-      ])
-      await until(async () => (await dialog.getByRole('textbox', { name: '요구사항', exact: true }).inputValue()).includes('[파일#1][파일#2]') && await dialog.locator('.attachment-area').getAttribute('aria-busy') === 'false', '초기 첨부 준비')
+      const area = dialog.locator('.attachment-area')
+      await dialog.locator('input[type="file"]').setInputFiles({ name: '첫 요청 설명.md', mimeType: 'text/markdown', buffer: Buffer.from('초기 첨부 내용') })
+      await area.getByText('첫 요청 설명.md', { exact: true }).waitFor()
+      await dialog.getByText('고급 설정', { exact: true }).click()
+      const nativeImageOnly = name === 'Startup 성공'
+      if (nativeImageOnly) await app.evaluate(({ clipboard, nativeImage }, png) => {
+        globalThis.originalImageReader = clipboard.readImage
+        clipboard.readImage = () => nativeImage.createFromBuffer(Buffer.from(png, 'base64'))
+      }, png)
+      try {
+        await requirements.fill(`FIRST_PROMPT_${name}[파일#1]선택한 문장`)
+        await requirements.evaluate((textarea, { png, nativeImageOnly }) => {
+          const data = new DataTransfer()
+          if (!nativeImageOnly) data.items.add(new File([Uint8Array.from(atob(png), (char) => char.charCodeAt(0))], '첫 이미지.png', { type: 'image/png' }))
+          textarea.setSelectionRange(textarea.value.indexOf('선택한 문장'), textarea.value.length)
+          textarea.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+        }, { png, nativeImageOnly })
+        await until(async () => (await requirements.inputValue()) === `FIRST_PROMPT_${name}[파일#1][파일#2]` && await area.getAttribute('aria-busy') === 'false', '선택한 문장을 이미지 첨부 번호로 교체')
+        await area.getByText(nativeImageOnly ? '붙여넣은 이미지.png' : '첫 이미지.png', { exact: true }).waitFor()
+      } finally {
+        if (nativeImageOnly) await app.evaluate(({ clipboard }) => { clipboard.readImage = globalThis.originalImageReader; delete globalThis.originalImageReader })
+      }
       assert.equal(await dialog.locator('.initial-request-preview, .attachment-card, .attachment-preview').count(), 0)
       assert.equal(await dialog.getByRole('button', { name: '입력에 추가', exact: true }).count(), 0)
       await page.screenshot({ path: 'artifacts/initial-attachments.png' })

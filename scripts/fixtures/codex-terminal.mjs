@@ -64,6 +64,12 @@ function run(command) {
   } else if (command === '/question') {
     process.stdout.write('\x1b]9;Question: fixture reply?\x07')
     process.stdout.write('QUESTION_WAITING\r\n')
+  } else if (command === '/links') {
+    process.stdout.write(
+      '\x1b]8;;https://example.com/osc\x07OSC hyperlink\x1b]8;;\x07\r\n' +
+      'http://localhost:3000/plain?from=terminal\r\n' +
+      '\x1b]8;;file:///example.txt\x07Local file hyperlink\x1b]8;;\x07\r\n',
+    )
   } else if (command === '/help')
     process.stdout.write(
       'Commands: /help /model /status /slow /exit · ! shell\r\n',

@@ -389,10 +389,12 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('attachments:clipboard', async (event, target: AttachmentTarget) => {
     requireTerminalSender(event)
-    await requireAttachmentTarget(target)
     const image = clipboard.readImage()
     if (image.isEmpty()) return []
-    return stageAttachments({ ...target, files: [{ name: '붙여넣은 이미지.png', data: image.toPNG() }] })
+    const input = { ...target, files: [{ name: '붙여넣은 이미지.png', data: image.toPNG() }] }
+    if (target?.generation !== 'initial') return stageAttachments(input)
+    requireInitialAttachmentTarget(target)
+    return attachments.stage(input)
   })
   ipcMain.handle('attachments:discard', (event, input: AttachmentSelection) => {
     requireTerminalSender(event)

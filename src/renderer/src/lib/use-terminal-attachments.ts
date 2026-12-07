@@ -18,6 +18,15 @@ export interface AttachmentDraft {
 export const attachmentErrorText = (cause: unknown) =>
   (cause instanceof Error ? cause.message : String(cause)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
 
+export function clipboardFiles(data: DataTransfer): File[] {
+  const files = Array.from(data.files)
+  if (files.length) return files
+  return Array.from(data.items).flatMap((item) => {
+    const file = item.getAsFile()
+    return file ? [file] : []
+  })
+}
+
 export function useTerminalAttachments(targetRef: RefObject<TerminalSnapshot | null>, initial = false, onPlaced?: (attachment: Attachment) => void) {
   const draftsRef = useRef<AttachmentDraft[]>([])
   const removed = useRef(new Set<string>())
@@ -144,12 +153,16 @@ export function useTerminalAttachments(targetRef: RefObject<TerminalSnapshot | n
   const pasteClipboard = async (): Promise<boolean> => {
     const id = crypto.randomUUID()
     try {
-      await restoring.current
-      if (draftsRef.current.length >= maxAttachmentCount) throw new Error(`파일은 최대 ${maxAttachmentCount}개까지 첨부할 수 있습니다.`)
       const owner = target()
       update([...draftsRef.current, { id, name: '붙여넣은 이미지', size: 0, target: owner, phase: 'loading' }])
+      await restoring.current
+      if (removed.current.has(id) || !mounted.current || targetRef.current?.generation !== owner.generation) return true
       const attachments = await window.desktop.stageClipboardAttachment(owner)
-      if (!attachments.length) { update(draftsRef.current.filter((draft) => draft.id !== id)); return false }
+      if (!attachments.length) return false
+      if (removed.current.has(id) || (initial && !mounted.current)) {
+        await window.desktop.discardAttachments({ ...owner, ids: attachments.map((attachment) => attachment.id) })
+        return true
+      }
       const added = attachments.map((attachment): AttachmentDraft => ({
         id: attachment.id, name: attachment.name, size: attachment.size, target: owner, phase: 'loading', attachment }))
       update([...draftsRef.current.filter((draft) => draft.id !== id), ...added])
@@ -158,12 +171,15 @@ export function useTerminalAttachments(targetRef: RefObject<TerminalSnapshot | n
         catch (cause) { update(draftsRef.current.map((item) => item.id === draft.id ? { ...item, phase: 'error', error: attachmentErrorText(cause) } : item)) }
       }
       setError(''); setNotice('')
-    } catch (cause) { update(draftsRef.current.filter((draft) => draft.id !== id)); setError(attachmentErrorText(cause)) }
+    } catch (cause) { if (mounted.current) setError(attachmentErrorText(cause)) }
+    finally {
+      if (draftsRef.current.some((draft) => draft.id === id)) update(draftsRef.current.filter((draft) => draft.id !== id))
+    }
     return true
   }
   const retry = (id: string) => {
     const draft = draftsRef.current.find((item) => item.id === id)
-    if (!draft?.file || delivering.current) return
+    if ((!draft?.file && !draft?.attachment) || delivering.current) return
     try {
       setError(''); setNotice('')
       const next = { ...draft, target: target(), phase: 'loading' as const, error: undefined }

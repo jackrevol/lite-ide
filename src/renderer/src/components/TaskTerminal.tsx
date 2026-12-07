@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { WebLinksAddon } from '@xterm/addon-web-links'
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
 import { AttachmentControls } from './AttachmentControls'
-import { useTerminalAttachments } from '../lib/use-terminal-attachments'
+import { clipboardFiles, useTerminalAttachments } from '../lib/use-terminal-attachments'
 import './TaskTerminal.css'
 import '@xterm/xterm/css/xterm.css'
 import type { TerminalEvent, TerminalSnapshot } from '../../../shared/types'
@@ -40,6 +41,28 @@ export function TaskTerminal({
     if (clipboardPending.current || attachmentActions.current.draftsRef.current.some((draft) => draft.phase === 'loading')) return
     const queued = queuedInput.current.splice(0)
     for (const data of queued) dispatchInput.current(data)
+  }
+  const pasteTerminalClipboard = async (pasteText: boolean) => {
+    const term = terminal.current
+    if (!term || clipboardPending.current) return
+    clipboardPending.current = true
+    try {
+      const handled = await attachmentActions.current.pasteClipboard()
+      if (pasteText && !handled && terminal.current === term) {
+        const text = await navigator.clipboard.readText()
+        if (terminal.current === term) {
+          clipboardPending.current = false
+          if (text) term.paste(text)
+        }
+      }
+    } catch (cause) {
+      if (terminal.current === term) attachmentActions.current.setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      if (terminal.current === term) {
+        clipboardPending.current = false
+        flushQueuedInput()
+      }
+    }
   }
   useEffect(flushQueuedInput, [attachments.drafts])
   const searchInput = useRef<HTMLInputElement>(null)
@@ -122,13 +145,19 @@ export function TaskTerminal({
     const steadyCursor = installSteadyCursor(term)
     const output = createTerminalOutput((data) => term.write(data))
     const fit = new FitAddon()
-    term.loadAddon(fit)
-    term.open(host.current)
-    term.textarea?.setAttribute('aria-label', '작업 터미널 입력')
     const report = (cause: unknown) => {
       if (!disposed)
         setError(cause instanceof Error ? cause.message : String(cause))
     }
+    const openLink = (event: MouseEvent, url: string) => {
+      if (event.button === 0 && !term.hasSelection())
+        void window.desktop.openLink(url).catch(report)
+    }
+    term.options.linkHandler = { activate: openLink }
+    term.loadAddon(new WebLinksAddon(openLink))
+    term.loadAddon(fit)
+    term.open(host.current)
+    term.textarea?.setAttribute('aria-label', '작업 터미널 입력')
     const write = (data: string) => {
       // 로컬 에코를 추가하지 않습니다. 입력은 PTY에만 보내고 PTY 출력만 렌더링합니다.
       for (const chunk of data.match(/[\s\S]{1,16384}/gu) ?? [])
@@ -221,17 +250,11 @@ export function TaskTerminal({
           event.key.toLowerCase() === 'v' &&
           (task.terminalKind === 'codex' || event.shiftKey || event.metaKey)
         ) {
+          const nativePaste = !event.shiftKey && (window.desktop.platform === 'darwin' ? event.metaKey : event.ctrlKey)
+          if (task.terminalKind === 'codex' && nativePaste) return false
           event.preventDefault()
           if (task.terminalKind === 'codex' && ready?.running) {
-            if (clipboardPending.current) return false
-            clipboardPending.current = true
-            void attachmentActions.current.pasteClipboard().then(async (handled) => {
-              if (!disposed && !handled) {
-                const text = await navigator.clipboard.readText()
-                if (!disposed) { clipboardPending.current = false; term.paste(text) }
-              }
-            }).catch((cause) => { if (!disposed) attachmentActions.current.setError(cause instanceof Error ? cause.message : String(cause)) })
-              .finally(() => { clipboardPending.current = false; if (!disposed) flushQueuedInput() })
+            void pasteTerminalClipboard(true)
             return false
           }
           void navigator.clipboard
@@ -350,12 +373,13 @@ export function TaskTerminal({
   return (
     <div className="task-terminal"
       onPasteCapture={(event) => {
-        if (task.terminalKind !== 'codex') return
-        const files = Array.from(event.clipboardData.files)
-        if (!files.length) return
+        if (task.terminalKind !== 'codex' || event.target === searchInput.current) return
+        const files = clipboardFiles(event.clipboardData)
+        if (!files.length && (event.clipboardData.getData('text/plain') || !host.current?.contains(event.target as Node))) return
         event.preventDefault()
         event.stopPropagation()
-        attachments.addFiles(files)
+        if (files.length) void attachments.addFiles(files)
+        else void pasteTerminalClipboard(false)
       }}
       onDragOver={(event) => {
         if (task.terminalKind === 'codex' && event.dataTransfer.types.includes('Files')) {
