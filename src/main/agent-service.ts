@@ -705,7 +705,7 @@ export class AgentService {
       for (const item of [session, ...this.descendants(session.id)])
         if (item.threadId) related.add(item.threadId)
     }
-    const loadedTargets = async () => {
+    const loadedThreadIds = async () => {
       const ids = new Set<string>()
       const cursors = new Set<string>()
       let cursor: string | undefined
@@ -720,11 +720,27 @@ export class AgentService {
         if (cursor && cursors.has(cursor)) throw new Error('Codex 세션 목록의 페이지 정보가 올바르지 않습니다.')
         if (cursor) cursors.add(cursor)
       } while (cursor)
+      return ids
+    }
+    const unloadedAfterError = async (cause: unknown, threadId: string) => {
+      if (!(cause instanceof Error) || (
+        !cause.message.endsWith(`no rollout found for thread id ${threadId}`) &&
+        cause.message !== `thread not loaded: ${threadId}`
+      )) return false
+      return !(await loadedThreadIds()).has(threadId)
+    }
+    const loadedTargets = async () => {
       const threads: Record<string, unknown>[] = []
-      for (const threadId of ids) {
-        const { thread } = await this.client.request<{ thread: Record<string, unknown> }>(
-          'thread/read', { threadId, includeTurns: false },
-        )
+      for (const threadId of await loadedThreadIds()) {
+        let thread: Record<string, unknown>
+        try {
+          ({ thread } = await this.client.request<{ thread: Record<string, unknown> }>(
+            'thread/read', { threadId, includeTurns: false },
+          ))
+        } catch (cause) {
+          if (await unloadedAfterError(cause, threadId)) continue
+          throw cause
+        }
         if (!thread || thread.id !== threadId || !string(thread.cwd))
           throw new Error('실행 중인 Codex 세션의 작업 경로를 확인할 수 없습니다.')
         threads.push(thread)
@@ -746,9 +762,14 @@ export class AgentService {
       const thread = targets.find((item) => !ids.has(this.parentThreadId(item))) ?? targets[0]
       const threadId = string(thread.id)
       // 턴 중단과 별개로 daemon이 보유한 백그라운드 터미널을 종료합니다.
-      await this.client.request('thread/backgroundTerminals/clean', { threadId })
-      // archive는 대화 기록을 보존하면서 daemon의 세션 종료 완료를 기다립니다.
-      await this.client.request('thread/archive', { threadId })
+      try {
+        await this.client.request('thread/backgroundTerminals/clean', { threadId })
+        // archive는 대화 기록을 보존하면서 daemon의 세션 종료 완료를 기다립니다.
+        await this.client.request('thread/archive', { threadId })
+      } catch (cause) {
+        // Codex가 세션을 종료한 뒤 저장된 대화가 없다는 오류를 반환할 수 있습니다.
+        if (!(await unloadedAfterError(cause, threadId))) throw cause
+      }
       this.loadedThreads.delete(threadId)
       targets = await loadedTargets()
       if (targets.some((item) => item.id === threadId)) break

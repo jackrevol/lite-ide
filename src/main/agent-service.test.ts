@@ -117,6 +117,52 @@ test('Worktree 삭제는 UI에 없는 daemon 세션과 하위 cwd·자식을 종
   })
 })
 
+test('저장 기록이 없는 세션이 daemon에서 사라졌으면 Worktree 삭제를 이어간다', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lite-ide-release-missing-rollout-'))
+  const workspace = join(directory, 'target')
+  const file = join(directory, 'sessions.json')
+  await writeFile(file, JSON.stringify([{
+    id: 'session', threadId: 'target-thread', workspace, title: '작업',
+    status: 'completed', messages: [], requests: [], updatedAt: Date.now(),
+  }]), 'utf8')
+  const service = new AgentService(file, () => {})
+  t.after(async () => { await service.close(); await rm(directory, { recursive: true, force: true }) })
+  const threads = new Map([
+    ['closing', { id: 'closing', cwd: directory }],
+    ['target-thread', { id: 'target-thread', cwd: workspace }],
+    ['other', { id: 'other', cwd: directory }],
+  ])
+  const cleaned: string[] = []
+  service.client.start = async () => {}
+  service.client.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === 'thread/loaded/list') return { data: [...threads.keys()] } as T
+    const id = String(params.threadId)
+    if (method === 'thread/read') {
+      if (id !== 'closing') return { thread: threads.get(id) } as T
+      threads.delete(id)
+      throw new Error(`thread not loaded: ${id}`)
+    }
+    if (method === 'thread/backgroundTerminals/clean') {
+      cleaned.push(id)
+      return {} as T
+    }
+    assert.equal(method, 'thread/archive')
+    assert.equal(id, 'target-thread')
+    threads.delete(id)
+    throw new Error(`no rollout found for thread id ${id}`)
+  }
+  let removed = false
+  await service.removeWorkspace(workspace, async () => {
+    await service.releaseWorkspaceResources(workspace)
+    removed = true
+  })
+  assert.equal(removed, true)
+  assert.deepEqual(cleaned, ['target-thread'])
+  assert.deepEqual([...threads.keys()], ['other'])
+  assert.deepEqual((await service.all()), [])
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).removalIntents, [])
+})
+
 test('daemon 종료 실패나 종료 후 남은 세션은 Git 삭제를 막고 로컬 기록을 보존한다', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'lite-ide-release-failure-'))
   const file = join(directory, 'sessions.json')
@@ -127,12 +173,13 @@ test('daemon 종료 실패나 종료 후 남은 세션은 Git 삭제를 막고 �
   const service = new AgentService(file, () => {})
   t.after(async () => { await service.close(); await rm(directory, { recursive: true, force: true }) })
   service.client.start = async () => {}
-  for (const failure of ['clean', 'archive', 'stillLoaded', 'invalidList']) {
+  for (const failure of ['clean', 'archive', 'missingRolloutStillLoaded', 'stillLoaded', 'invalidList']) {
     service.client.request = async <T>(method: string) => {
       if (method === 'thread/loaded/list') return (failure === 'invalidList' ? {} : { data: ['thread'] }) as T
       if (method === 'thread/read') return { thread: { id: 'thread', cwd: directory } } as T
       if (method === 'thread/backgroundTerminals/clean' && failure === 'clean') throw new Error('터미널 종료 실패')
       if (method === 'thread/archive' && failure === 'archive') throw new Error('세션 종료 실패')
+      if (method === 'thread/archive' && failure === 'missingRolloutStillLoaded') throw new Error('no rollout found for thread id thread')
       return {} as T
     }
     let removed = false
