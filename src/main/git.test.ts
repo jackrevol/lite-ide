@@ -7,6 +7,8 @@ import {
   createWorktree,
   removeWorktree,
   removeEmptyWorktreeDirectory,
+  captureWorktreeDirectory,
+  removeCapturedWorktreeDirectory,
   listBranches,
   requireLinkedWorktree,
   registeredWorktreeRoot,
@@ -303,6 +305,90 @@ test('해제되지 않는 폴더 잠금은 제한 횟수 후 오류로 반환한
     throw Object.assign(new Error('locked'), { code: 'EBUSY' })
   }), /locked/)
   assert.equal(attempts, 5)
+})
+
+test('일시적인 ENOTEMPTY도 재시도하여 빈 폴더를 정리한다', async () => {
+  let attempts = 0
+  await removeEmptyWorktreeDirectory('/unused', async () => {
+    if (++attempts < 3) throw Object.assign(new Error('not empty'), { code: 'ENOTEMPTY' })
+  })
+  assert.equal(attempts, 3)
+})
+
+test('Git이 남긴 기존 파일과 하위 폴더를 정리하고 외부 링크 대상은 보존한다', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lite-worktree-remnants-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const tree = join(root, 'tree'), outside = join(root, 'outside')
+  await mkdir(join(tree, 'node_modules', 'nested'), { recursive: true })
+  await mkdir(outside)
+  await writeFile(join(outside, 'keep.txt'), '외부 파일', 'utf8')
+  await writeFile(join(tree, 'node_modules', 'nested', 'locked.bin'), '잔여 파일', 'utf8')
+  await writeFile(join(tree, '.git'), 'Git이 먼저 지울 파일', 'utf8')
+  await symlink(outside, join(tree, 'external'), process.platform === 'win32' ? 'junction' : 'dir')
+  const captured = await captureWorktreeDirectory(tree)
+  await rm(join(tree, '.git'))
+  await removeCapturedWorktreeDirectory(tree, captured)
+  assert.equal(await stat(tree).catch(() => null), null)
+  assert.equal(await readFile(join(outside, 'keep.txt'), 'utf8'), '외부 파일')
+})
+
+test('삭제 도중 새로 생기거나 수정된 파일과 교체된 폴더는 보존한다', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lite-worktree-preserve-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const tree = join(root, 'tree'), outside = join(root, 'outside')
+  await mkdir(join(tree, 'replaced'), { recursive: true })
+  await mkdir(join(tree, 'nested'))
+  await mkdir(outside)
+  await writeFile(join(outside, 'old.txt'), '외부 파일', 'utf8')
+  await writeFile(join(tree, 'replaced', 'old.txt'), '이전 파일', 'utf8')
+  await writeFile(join(tree, 'modified.txt'), '이전 내용', 'utf8')
+  await writeFile(join(tree, 'nested', 'remove.txt'), '정리 대상', 'utf8')
+  const captured = await captureWorktreeDirectory(tree)
+  await writeFile(join(tree, 'nested', 'new.txt'), '새 파일', 'utf8')
+  await writeFile(join(tree, 'modified.txt'), '수정한 내용입니다', 'utf8')
+  await rm(join(tree, 'replaced'), { recursive: true })
+  await symlink(outside, join(tree, 'replaced'), process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(removeCapturedWorktreeDirectory(tree, captured), /새로 생성되거나 변경된 파일/)
+  assert.equal(await readFile(join(tree, 'nested', 'new.txt'), 'utf8'), '새 파일')
+  assert.equal(await readFile(join(tree, 'modified.txt'), 'utf8'), '수정한 내용입니다')
+  assert.equal(await readFile(join(outside, 'old.txt'), 'utf8'), '외부 파일')
+  assert.equal(await stat(join(tree, 'nested', 'remove.txt')).catch(() => null), null)
+})
+
+test('Windows 파일 잠금으로 Git이 남긴 하위 폴더도 잠금 해제 후 정리한다', { skip: process.platform !== 'win32', timeout: 30_000 }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'lite-ide-file-lock-')))
+  const tree = join(root, 'worktree')
+  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { windowsHide: true, encoding: 'utf8' })
+  let child: ReturnType<typeof spawn> | undefined
+  let exited: Promise<unknown> | undefined
+  t.after(async () => {
+    child?.kill()
+    await exited
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
+  git('init', '--initial-branch=main')
+  await writeFile(join(root, '.gitignore'), 'node_modules/\n', 'utf8')
+  git('add', '.')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture')
+  git('worktree', 'add', '-b', 'locked-file', tree)
+  await mkdir(join(tree, 'node_modules', 'nested'), { recursive: true })
+  await writeFile(join(tree, 'node_modules', 'nested', 'locked.bin'), 'locked', 'utf8')
+  child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `
+    $stream = [IO.File]::Open('node_modules/nested/locked.bin', 'Open', 'Read', 'Read');
+    try {
+      [Console]::Out.Write('ready');
+      while (Test-Path -LiteralPath '.git') { Start-Sleep -Milliseconds 10 }
+      Start-Sleep -Milliseconds 600;
+    } finally { $stream.Dispose() }
+  `], { cwd: tree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  exited = once(child, 'exit')
+  await Promise.race([
+    once(child.stdout!, 'data'),
+    exited.then(() => { throw new Error('파일 잠금 프로세스가 준비 전에 종료되었습니다.') }),
+  ])
+  assert.deepEqual(await removeWorktree(root, tree), {})
+  assert.equal(await stat(tree).catch(() => null), null)
+  assert.equal(git('branch', '--list', 'locked-file').trim(), '')
 })
 
 test('Windows cwd 잠금으로 Git 등록만 해제되어도 잠금 해제 후 빈 폴더까지 정리한다', { skip: process.platform !== 'win32' }, async () => {

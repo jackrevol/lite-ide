@@ -639,19 +639,86 @@ export async function inspectWorktreeDeletion(
   }
 }
 
+interface WorktreeDirectoryEntry {
+  identity: string
+  modified: string
+  children?: Map<string, WorktreeDirectoryEntry>
+}
+
+async function worktreeEntryInfo(target: string) {
+  const info = await lstat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  })
+  if (!info) return undefined
+  return {
+    identity: `${info.dev}:${info.ino}:${info.birthtimeNs}:${info.isDirectory()}`,
+    modified: `${info.mtimeNs}:${info.size}`,
+    directory: info.isDirectory(),
+  }
+}
+
+export async function captureWorktreeDirectory(target: string): Promise<WorktreeDirectoryEntry | undefined> {
+  const info = await worktreeEntryInfo(target)
+  if (!info) return undefined
+  const entry: WorktreeDirectoryEntry = { identity: info.identity, modified: info.modified }
+  // lstat으로 링크를 구분하여 외부 폴더나 Windows junction 안으로 들어가지 않습니다.
+  if (info.directory) {
+    entry.children = new Map()
+    const directory = await opendir(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+    if (!directory) return undefined
+    for await (const child of directory) {
+      const captured = await captureWorktreeDirectory(join(target, child.name))
+      if (captured) entry.children.set(child.name, captured)
+    }
+  }
+  return entry
+}
+
+export async function removeCapturedWorktreeDirectory(
+  target: string,
+  captured: WorktreeDirectoryEntry | undefined,
+): Promise<void> {
+  async function removeEntry(path: string, entry: WorktreeDirectoryEntry) {
+    const current = await worktreeEntryInfo(path)
+    if (!current || current.identity !== entry.identity) return
+    if (entry.children) {
+      for (const [name, child] of entry.children)
+        await removeEntry(join(path, name), child)
+      try {
+        await rmdir(path)
+      } catch (error) {
+        // 새 파일이 남은 하위 폴더는 보존하고 다른 잔여 파일 정리를 계속합니다.
+        if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      }
+    } else if (current.modified === entry.modified) {
+      await rm(path, { force: true })
+    }
+  }
+  await removeEmptyWorktreeDirectory(target, async () => {
+    if (captured) await removeEntry(target, captured)
+    else await rmdir(target)
+    if (await worktreeEntryInfo(target))
+      throw Object.assign(new Error(`새로 생성되거나 변경된 파일 또는 사용 중인 폴더가 남아 있습니다: ${target}`), { code: 'ENOTEMPTY' })
+  })
+}
+
 export async function removeEmptyWorktreeDirectory(
   target: string,
   removeDirectory: (path: string) => Promise<void> = rmdir,
 ): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
-      // Git이 지운 뒤 남긴 빈 폴더만 정리합니다. 새로 생긴 파일은 삭제하지 않습니다.
+      // 기본 동작은 빈 폴더만 정리하며 잔여 파일 정리도 같은 재시도 정책을 사용합니다.
       await removeDirectory(target)
       return
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'ENOENT') return
-      if (attempt >= 4 || !['EBUSY', 'EPERM', 'EACCES'].includes(code ?? ''))
+      if (attempt >= 4 || !['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(code ?? ''))
         throw error
       // Windows에서 종료한 프로세스의 디렉터리 핸들이 해제될 시간을 줍니다.
       await delay(100 * (attempt + 1))
@@ -728,6 +795,8 @@ export async function removeWorktree(
     )
   // Git 자체가 잠금·서브모듈 등 추가 보호 조건을 검사합니다.
   let warning: string | undefined
+  // Git이 일부만 삭제해도 삭제 시작 당시 파일만 정리할 수 있도록 기록합니다.
+  const captured = await captureWorktreeDirectory(canonicalTarget)
   try {
     // node_modules가 큰 Windows Worktree 삭제를 일반 조회 제한 시간으로 중단하지 않습니다.
     await git(
@@ -743,7 +812,7 @@ export async function removeWorktree(
     )
       throw error
     try {
-      await removeEmptyWorktreeDirectory(canonicalTarget)
+      await removeCapturedWorktreeDirectory(canonicalTarget, captured)
     } catch (cleanupError) {
       // 파일이 남았거나 잠금이 계속되면 경로를 알려 수동으로 복구할 수 있게 합니다.
       warning = `Git 등록은 해제되었지만 폴더를 삭제하지 못했습니다: ${canonicalTarget}\n이 폴더를 사용하는 터미널이나 프로그램을 닫고 남아 있는 폴더를 확인해 주세요. ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`
