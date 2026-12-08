@@ -1,5 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
+import { basename, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 process.stdin.setRawMode(true)
 process.stdin.setEncoding('utf8')
 process.stdout.write(
@@ -68,7 +70,9 @@ function run(command) {
     process.stdout.write(
       '\x1b]8;;https://example.com/osc\x07OSC hyperlink\x1b]8;;\x07\r\n' +
       'http://localhost:3000/plain?from=terminal\r\n' +
-      '\x1b]8;;file:///example.txt\x07Local file hyperlink\x1b]8;;\x07\r\n',
+      `\x1b]8;;${pathToFileURL(join(process.cwd(), 'link-fixtures', '예시 이미지.png')).href}\x07Local image hyperlink\x1b]8;;\x07\r\n` +
+      '보고서 다운로드 (link-fixtures/회의 자료.pdf:12)\r\n' +
+      `\x1b]8;;${pathToFileURL(join(process.cwd(), '..', `${basename(process.cwd())}-external.txt`)).href}\x07Outside file hyperlink\x1b]8;;\x07\r\n`,
     )
   } else if (command === '/help')
     process.stdout.write(

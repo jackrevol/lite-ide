@@ -47,6 +47,7 @@ import { CodexUsageHistoryService } from './codex-usage-history'
 import { AwakeService } from './awake-service'
 import { prepareCodex } from './codex-update-service'
 import { TerminalService } from './terminal-service'
+import { resolveTerminalFile } from './terminal-file-links'
 import { AttachmentService } from './attachment-service'
 import type { AttachmentSelection, AttachmentTarget, StageAttachmentsInput } from '../shared/attachments'
 import { NotificationService } from './notification-service'
@@ -339,6 +340,14 @@ app.whenReady().then(() => {
   ipcMain.handle('terminal:write', (event, id: string, data: string) => {
     requireTerminalSender(event)
     terminals!.write(id, data)
+  })
+  ipcMain.handle('terminal:open-file', async (event, taskId: string, generation: string, value: unknown) => {
+    requireTerminalSender(event)
+    const snapshot = terminals!.snapshot(taskId)
+    if (!snapshot || snapshot.generation !== generation) throw new Error('터미널이 변경되었습니다.')
+    const path = await resolveTerminalFile(requireWorkspace(snapshot.workspace), value)
+    const error = await shell.openPath(path)
+    if (error) throw new Error(`기본 앱으로 파일을 열지 못했습니다. ${error}`)
   })
   const attachments = new AttachmentService(join(app.getPath('userData'), 'attachments'), (path, size) => {
     const image = nativeImage.createFromPath(path)

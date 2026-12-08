@@ -108,6 +108,7 @@ test('새 대화는 resume 없이 브라우저 설정과 첫 요청을 전달하
   for (const launch of [launches[0], launches[2]]) {
     assert.match(launch[launch.indexOf('--remote') + 1], /^ws:\/\/127\.0\.0\.1:\d+$/)
     assert.ok(launch.includes('--remote-auth-token-env'))
+    assert.ok(launch.includes('features.tui_workspace=false'))
   }
   assert.ok(launches[2].includes(agentConfig))
   assert.deepEqual(configurations, [directory])

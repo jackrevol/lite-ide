@@ -12,7 +12,7 @@ import {
   rm,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 const fixture = await realpath(
   await mkdtemp(join(tmpdir(), 'lite-ide-terminal-ui-')),
 )
@@ -128,13 +128,28 @@ async function checkTerminalWheel() {
   await page.mouse.wheel(0, 120)
   await until(async () => await position() === bottom, '휠로 터미널 출력 맨 아래 복귀')
 }
-async function checkTerminalLinks() {
+async function checkTerminalLinks(task) {
+  const folder = join(task.path, 'link-fixtures')
+  await mkdir(folder)
+  const image = join(folder, '예시 이미지.png')
+  const document = join(folder, '회의 자료.pdf')
+  const external = join(task.path, '..', `${basename(task.path)}-external.txt`)
+  await Promise.all([
+    writeFile(image, 'image fixture'),
+    writeFile(document, 'document fixture'),
+    writeFile(external, 'external document fixture'),
+    writeFile(join(folder, 'example.cmd'), ''),
+  ])
   await app.evaluate(({ shell }) => {
     globalThis.originalOpenExternal = shell.openExternal
     globalThis.openedTerminalLinks = []
+    globalThis.originalOpenPath = shell.openPath
+    globalThis.openedTerminalFiles = []
     shell.openExternal = async (url) => { globalThis.openedTerminalLinks.push(url) }
+    shell.openPath = async (path) => { globalThis.openedTerminalFiles.push(path); return '' }
   })
   const opened = () => app.evaluate(() => globalThis.openedTerminalLinks)
+  const openedFiles = () => app.evaluate(() => globalThis.openedTerminalFiles)
   const dialogs = []
   const dismissDialog = async (dialog) => {
     dialogs.push(dialog.type())
@@ -167,17 +182,40 @@ async function checkTerminalLinks() {
     await page.mouse.click(plain.x, plain.y)
     await until(async () => dialogs.length > 0 || (await opened()).includes(plainUrl), '일반 URL 한 번 클릭으로 열기')
     assert.deepEqual(dialogs, [], '일반 URL 클릭 시 확인창이 없어야 합니다.')
-    const local = await point('Local file hyperlink')
+    const local = await point('Local image hyperlink')
     await page.mouse.click(local.x, local.y)
+    const imagePath = await realpath(image)
+    await until(async () => (await openedFiles()).includes(imagePath), '파일 링크로 이미지 기본 앱 열기')
+    const pdf = await point('.pdf:12', 0.76)
+    await page.mouse.click(pdf.x, pdf.y)
+    const documentPath = await realpath(document)
+    await until(async () => (await openedFiles()).includes(documentPath), '한글과 공백이 있는 문서 경로 기본 앱 열기')
+    const outside = await point('Outside file hyperlink')
+    await page.mouse.click(outside.x, outside.y)
+    const externalPath = await realpath(external)
+    await until(async () => (await openedFiles()).includes(externalPath), 'Worktree 밖의 로컬 문서 링크 기본 앱 열기')
+    const generation = (await snapshot(task.id)).generation
+    for (const [path, error] of [
+      ['file://server.example/share/report.pdf', /로컬 파일 링크만/],
+      ['link-fixtures/example.cmd', /기본 앱으로 열 수 있는 파일 형식/],
+    ]) {
+      await assert.rejects(page.evaluate(({ taskId, generation, path }) =>
+        window.desktop.openTerminalFile(taskId, generation, path), { taskId: task.id, generation, path }), error)
+    }
     assert.deepEqual(await opened(), [oscUrl, plainUrl])
-    console.log('터미널 링크 검증 통과: OSC 링크와 일반 URL은 한 번 클릭으로 열리고, 드래그·우클릭·로컬 파일 링크는 브라우저를 열지 않습니다.')
+    assert.deepEqual(await openedFiles(), [imagePath, documentPath, externalPath])
+    console.log('터미널 링크 검증 통과: 웹 링크, 이미지와 문서의 로컬 링크를 기본 앱으로 열고 원격 파일 경로와 실행 파일을 차단합니다.')
   } finally {
     page.off('dialog', dismissDialog)
     await app.evaluate(({ shell }) => {
       shell.openExternal = globalThis.originalOpenExternal
+      shell.openPath = globalThis.originalOpenPath
       delete globalThis.originalOpenExternal
       delete globalThis.openedTerminalLinks
+      delete globalThis.originalOpenPath
+      delete globalThis.openedTerminalFiles
     })
+    await Promise.all([rm(folder, { recursive: true }), rm(external)])
   }
 }
 async function checkFileAttachments(task) {
@@ -466,8 +504,8 @@ try {
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), false)
     console.log('설정 화면 숨김 UI 검증 통과')
   } else if (process.argv.includes('--links-only')) {
-    await setupFocusedTerminal()
-    await checkTerminalLinks()
+    const task = await setupFocusedTerminal()
+    await checkTerminalLinks(task)
     assert.deepEqual(errors, [])
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), false)
   } else if (process.argv.includes('--attachments-only')) {
@@ -679,7 +717,7 @@ try {
   assert.equal(await page.locator('.managed-row .row-action').count(), 1)
   const firstGeneration = (await snapshot(first.id)).generation
   await checkTerminalWheel()
-  await checkTerminalLinks()
+  await checkTerminalLinks(first)
   const unique = 'PTY_ONLY_ONCE_TEST'
   await command(unique)
   await waitOutput(first.id, 'OK')

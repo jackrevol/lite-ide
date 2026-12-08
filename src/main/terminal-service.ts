@@ -234,6 +234,9 @@ export class TerminalService {
           'tui.alternate_screen="always"',
           '--config',
           'tui.fullscreen_transcript=true',
+          // 파일 링크의 경로를 출력해 Lite IDE가 OS 기본 앱으로 열 수 있게 합니다.
+          '--config',
+          'features.tui_workspace=false',
           '--config',
           'tui.mouse_scroll_speed=2.0',
           '--config',

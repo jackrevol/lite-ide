@@ -20,6 +20,7 @@ const api: DesktopApi = {
   },
   openTerminal: (input) => ipcRenderer.invoke('terminal:open', input),
   writeTerminal: (id, data) => ipcRenderer.invoke('terminal:write', id, data),
+  openTerminalFile: (id, generation, path) => ipcRenderer.invoke('terminal:open-file', id, generation, path),
   stageInitialAttachments: (input) => ipcRenderer.invoke('attachments:stage-initial', input),
   retainInitialAttachments: (input) => ipcRenderer.invoke('attachments:retain-initial', input),
   stageAttachments: (input) => ipcRenderer.invoke('attachments:stage', input),

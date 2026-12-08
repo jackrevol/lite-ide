@@ -12,6 +12,7 @@ import type { WorkspaceTask } from '../lib/workspace-state'
 import { Button } from './ui/button'
 import { installSteadyCursor } from '../lib/steady-cursor'
 import { createTerminalOutput } from '../lib/terminal-output'
+import { terminalFileLinks } from '../lib/terminal-file-links'
 
 export function TaskTerminal({
   task,
@@ -109,6 +110,7 @@ export function TaskTerminal({
   callbacks.current = { onStatus, onDraftUsed }
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState('')
+  const [fileLinkError, setFileLinkError] = useState('')
   const [exited, setExited] = useState<number | null>(null)
   const [starting, setStarting] = useState(true)
 
@@ -125,6 +127,7 @@ export function TaskTerminal({
     let searchTimer: ReturnType<typeof setTimeout> | undefined
     let modifiedEnter: string | undefined
     setError('')
+    setFileLinkError('')
     setExited(null)
     setStarting(true)
     readySnapshot.current = null
@@ -149,12 +152,25 @@ export function TaskTerminal({
       if (!disposed)
         setError(cause instanceof Error ? cause.message : String(cause))
     }
-    const openLink = (event: MouseEvent, url: string) => {
-      if (event.button === 0 && !term.hasSelection())
+    const openFile = (event: MouseEvent, path: string) => {
+      if (event.button !== 0 || term.hasSelection() || !ready) return
+      setFileLinkError('')
+      void window.desktop.openTerminalFile(task.id, ready.generation, path).catch((cause) => {
+        if (!disposed) setFileLinkError((cause instanceof Error ? cause.message : String(cause)).replace(
+          /^Error invoking remote method 'terminal:open-file': (?:Error: )?/, '',
+        ))
+      })
+    }
+    const openWebLink = (event: MouseEvent, url: string) => {
+      if (event.button === 0 && !term.hasSelection() && /^https?:\/\//i.test(url))
         void window.desktop.openLink(url).catch(report)
     }
-    term.options.linkHandler = { activate: openLink }
-    term.loadAddon(new WebLinksAddon(openLink))
+    term.options.linkHandler = {
+      allowNonHttpProtocols: true,
+      activate: (event, url) => (/^file:\/\//i.test(url) ? openFile : openWebLink)(event, url),
+    }
+    term.loadAddon(new WebLinksAddon(openWebLink))
+    term.registerLinkProvider(terminalFileLinks(term, openFile))
     term.loadAddon(fit)
     term.open(host.current)
     term.textarea?.setAttribute('aria-label', '작업 터미널 입력')
@@ -438,6 +454,12 @@ export function TaskTerminal({
       <div className="terminal-host" ref={host} aria-label="작업 터미널" />
       {task.terminalKind === 'codex' && <AttachmentControls attachments={attachments}
         disabled={starting || exited !== null} onInserted={() => terminal.current?.focus()} />}
+      {fileLinkError && (
+        <div className="terminal-notice" role="alert">
+          <span>{fileLinkError}</span>
+          <Button variant="ghost" size="icon-xs" aria-label="파일 링크 오류 닫기" onClick={() => setFileLinkError('')}><X /></Button>
+        </div>
+      )}
       {(error || exited !== null) && (
         <div className="terminal-notice" role={error ? 'alert' : 'status'}>
           <span>

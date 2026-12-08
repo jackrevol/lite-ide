@@ -174,6 +174,7 @@ export interface DesktopApi {
   onStartup(listener: (snapshot: StartupSnapshot) => void): () => void
   openTerminal(input: TerminalOpen): Promise<TerminalSnapshot>
   writeTerminal(taskId: string, data: string): Promise<void>
+  openTerminalFile(taskId: string, generation: string, path: string): Promise<void>
   stageInitialAttachments(input: StageAttachmentsInput): Promise<Attachment[]>
   retainInitialAttachments(input: AttachmentSelection): Promise<void>
   stageAttachments(input: StageAttachmentsInput): Promise<Attachment[]>
