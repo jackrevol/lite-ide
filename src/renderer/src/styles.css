@@ -980,6 +980,7 @@
 .muted {
   color: var(--subtle);
 }
+.repository-changes-view,
 .repository-changes {
   display: flex;
   flex: 1;

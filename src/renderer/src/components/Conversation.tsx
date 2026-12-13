@@ -186,23 +186,23 @@ function RequestCard({
   )
 }
 
-export function Conversation({ session, requestDrafts, setRequestDrafts }: { session?: AgentSession; requestDrafts: Record<string, Record<string, string>>; setRequestDrafts: Dispatch<SetStateAction<Record<string, Record<string, string>>>> }) {
+export function Conversation({ session, visible = true, requestDrafts, setRequestDrafts }: { session?: AgentSession; visible?: boolean; requestDrafts: Record<string, Record<string, string>>; setRequestDrafts: Dispatch<SetStateAction<Record<string, Record<string, string>>>> }) {
   const scroll = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   useEffect(() => {
     follow.current = true
   }, [session?.id])
   useEffect(() => {
-    if (follow.current && scroll.current)
+    if (visible && follow.current && scroll.current)
       scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [session])
+  }, [session, visible])
   return (
     <div
       className="conversation"
       ref={scroll}
       onScroll={() => {
         const node = scroll.current
-        if (node)
+        if (visible && node)
           follow.current =
             node.scrollHeight - node.scrollTop - node.clientHeight < 100
       }}

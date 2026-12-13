@@ -90,9 +90,8 @@ export function App() {
     Record<string, RepositorySnapshot>
   >({})
   const [requestDrafts, setRequestDrafts] = useState<Record<string, Record<string, string>>>({})
-  const [repository, setRepository] = useState(emptyRepository)
+  const [worktreeRepositories, setWorktreeRepositories] = useState<Record<string, RepositorySnapshot>>({})
   const [ready, setReady] = useState(false)
-  const [loading, setLoading] = useState(false)
   const [opening, setOpening] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const [error, setError] = useState('')
@@ -107,14 +106,13 @@ export function App() {
     () => localStorage.getItem('lite-ide.theme') ?? 'dark',
   )
   const [diffTabs, setDiffTabs] = useState<{ id: string; taskId: string; path: string; workspace: string; project: string }[]>([])
-  const [activeDiffId, setActiveDiffId] = useState('')
+  const [selectedTabs, setSelectedTabs] = useState<Record<string, string>>({})
   const [selectedFiles, setSelectedFiles] = useState<Record<string, string>>({})
-  const activeDiff = diffTabs.find((tab) => tab.id === activeDiffId)
   const [startupSnapshots, setStartupSnapshots] = useState<Record<string, StartupSnapshot | null>>({})
   const [mountedTasks, setMountedTasks] = useState<string[]>([])
   const [diffCache, setDiffCache] = useState<Record<string, string>>({})
-  const diff = activeDiff ? diffCache[activeDiff.id] ?? '' : ''
-  const diffLoading = !!activeDiff && !Object.hasOwn(diffCache, activeDiff.id)
+  const diffRefreshes = useRef(new Map<string, number>())
+  const diffScrollPositions = useRef(new Map<string, { top: number; left: number }>())
   const [search, setSearch] = useState('')
   const [collapsed, setCollapsed] = useState<string[]>([])
   const [newTaskProject, setNewTaskProject] = useState<Project | null>(null)
@@ -141,14 +139,15 @@ export function App() {
   const openingTask = useRef(false)
   const autoStartTasks = useRef(new Map<string, string>())
   const startupStateRef = useRef<Record<string, StartupSnapshot | null>>({})
-  const repositoryDirectory = useRef('')
+  const repositoryRefreshes = useRef(new Map<string, number>())
   const managementRequest = useRef(0)
   const searchDialog = useRef<HTMLDialogElement>(null)
   const taskDialog = useRef<HTMLDialogElement>(null)
   const current = visibleTasks.find((task) => task.id === state.taskId)
   const project = projects.find((item) => item.path === state.project)
-  const selectedFile = current ? selectedFiles[current.path] ?? '' : ''
-  const changesReady = !!current && repositoryDirectory.current === current.path
+  const currentTab = current ? selectedTabs[current.id] : undefined
+  const activeDiff = diffTabs.find((tab) => tab.id === currentTab && tab.taskId === current?.id)
+  const diff = activeDiff ? diffCache[activeDiff.id] : undefined
   const currentStartup = current ? startupSnapshots[current.path] : null
   const startupChecked = !!current && Object.hasOwn(startupSnapshots, current.path)
   const startupBlocked = isStartupBlocking(currentStartup)
@@ -175,16 +174,22 @@ export function App() {
   }, [current?.path, ready])
   const [sessions, setSessions] = useState<Record<string, AgentSession>>({})
   const [sessionError, setSessionError] = useState('')
-  const [selectedTabs, setSelectedTabs] = useState<Record<string, string>>({})
+  const [mountedSessions, setMountedSessions] = useState<string[]>([])
   const [sessionDrafts, setSessionDrafts] = useState<Record<string, string>>({})
+  const sessionInspections = useRef(new Map<string, { result: Promise<AgentSession[]>; completedAt?: number }>())
   const [sessionTabRetentionDays, setSessionTabRetentionDays] = useState(0)
   const [sessionTabNow, setSessionTabNow] = useState(Date.now)
   const visibleSessions = workspaceSessions(Object.values(sessions), current?.path ?? '', window.desktop.platform)
     .filter((session) =>
       !isDismissedSubagentTab(session, current?.dismissedSubagentTabs?.[session.id]) &&
       !isExpiredSessionTab(session, sessionTabRetentionDays, sessionTabNow))
-  const selectedSession = visibleSessions.find((session) => `session-${session.id}` === selectedTabs[current?.id ?? ''])
-  const selectedTab = activeDiffId || (selectedSession ? `session-${selectedSession.id}` : current?.id)
+  const selectedSession = visibleSessions.find((session) => `session-${session.id}` === currentTab)
+  const selectedTab = activeDiff?.id ?? (selectedSession ? currentTab : current?.id)
+  const visibleSessionId = ready && !activeDiff && !startupBlocked && startupChecked ? selectedSession?.id : undefined
+  useEffect(() => {
+    if (visibleSessionId)
+      setMountedSessions((previous) => previous.includes(visibleSessionId) ? previous : [...previous, visibleSessionId])
+  }, [visibleSessionId])
   useEffect(() => {
     if (current && ready && startupChecked && !startupBlocked && !activeDiff && !selectedSession)
       setMountedTasks((previous) => previous.includes(current.id) ? previous : [...previous, current.id])
@@ -222,7 +227,6 @@ export function App() {
     const activate = (target: import('../../shared/types').NotificationTarget) => {
       const task = visibleTasks.find((item) => item.id === target.taskId || samePath(item.path, target.workspace))
       if (!task) return
-      setActiveDiffId('')
       setSelectedTabs((tabs) => ({ ...tabs, [task.id]: target.sessionId ? `session-${target.sessionId}` : task.id }))
       setState((previous) => ({ ...previous, project: task.project, taskId: task.id }))
       setShowSettings(false)
@@ -252,13 +256,21 @@ export function App() {
     let disposed = false
     let pending = false
     setSessionError('')
-    const inspect = async () => {
+    const inspect = async (periodic = false) => {
       if (pending) return
       pending = true
       try {
         const paths = JSON.parse(observedWorkspaces) as string[]
-        const results = await Promise.allSettled(paths
-          .map((path) => window.desktop.listSessions(path)))
+        const results = await Promise.allSettled(paths.map((path) => {
+          const previous = sessionInspections.current.get(path)
+          if (previous && (previous.completedAt === undefined || (!periodic && Date.now() - previous.completedAt < 4000)))
+            return previous.result
+          const result = window.desktop.listSessions(path)
+          const inspection: { result: Promise<AgentSession[]>; completedAt?: number } = { result }
+          sessionInspections.current.set(path, inspection)
+          void result.then(() => { inspection.completedAt = Date.now() }, () => { inspection.completedAt = Date.now() })
+          return result
+        }))
         if (!disposed) {
           setSessions((previous) => {
             const next = { ...previous }
@@ -276,7 +288,7 @@ export function App() {
       } finally { pending = false }
     }
     void inspect()
-    const timer = setInterval(() => { if (!document.hidden) void inspect() }, 4000)
+    const timer = setInterval(() => { if (!document.hidden) void inspect(true) }, 4000)
     return () => { disposed = true; clearInterval(timer) }
   }, [ready, current?.path, observedWorkspaces])
 
@@ -378,25 +390,22 @@ export function App() {
     }
   }, [reconnect])
   useEffect(() => {
+    if (!ready) return
+    const timer = setInterval(() => setRefresh((value) => value + 1), 10000)
+    return () => clearInterval(timer)
+  }, [ready])
+  useEffect(() => {
     const directory = current?.path || project?.path
-    if (!ready || !directory) {
-      setRepository(emptyRepository)
-      repositoryDirectory.current = ''
-      return
-    }
+    if (!ready || !directory || repositoryRefreshes.current.get(directory) === refresh) return
     let disposed = false
-    // 배경 갱신 중에는 기존 트리와 선택·접힘·스크롤을 그대로 유지합니다.
-    if (repositoryDirectory.current !== directory) {
-      repositoryDirectory.current = directory
-      setRepository(emptyRepository)
-      setLoading(true)
-    }
     void window.desktop
       .inspectRepository(directory)
       .then((snapshot) => {
         if (disposed) return
-        const next = current ? snapshot : emptyRepository
-        setRepository((previous) => sameRepository(previous, next) ? previous : next)
+        repositoryRefreshes.current.set(directory, refresh)
+        if (current) setWorktreeRepositories((previous) =>
+          previous[directory] && sameRepository(previous[directory], snapshot)
+            ? previous : { ...previous, [directory]: snapshot })
         if (snapshot.isGitRepository)
           setState((previous) => {
             let changed = false
@@ -417,24 +426,21 @@ export function App() {
           })
       })
       .catch((cause) => {
-        if (!disposed) setError(errorText(cause))
+        if (disposed) return
+        setError(errorText(cause))
+        if (current) setWorktreeRepositories((previous) => previous[directory]
+          ? previous : { ...previous, [directory]: emptyRepository })
       })
-      .finally(() => {
-        if (!disposed) setLoading(false)
-      })
-    const timer = setInterval(() => setRefresh((value) => value + 1), 10000)
-    return () => {
-      disposed = true
-      clearInterval(timer)
-    }
+    return () => { disposed = true }
   }, [ready, current?.path, project?.path, refresh])
   useEffect(() => {
-    if (!activeDiff) return
+    if (!activeDiff || diffRefreshes.current.get(activeDiff.id) === refresh) return
     let disposed = false
     void window.desktop
       .readDiff(activeDiff.workspace, activeDiff.path)
       .then((value) => {
         if (!disposed) {
+          diffRefreshes.current.set(activeDiff.id, refresh)
           setDiffCache((previous) => previous[activeDiff.id] === value ? previous : { ...previous, [activeDiff.id]: value })
         }
       })
@@ -447,10 +453,9 @@ export function App() {
     return () => {
       disposed = true
     }
-  }, [activeDiffId, refresh])
+  }, [activeDiff, refresh])
 
   function selectTask(task: WorkspaceTask) {
-    setActiveDiffId('')
     setState((previous) => ({
       ...previous,
       project: task.project,
@@ -461,15 +466,20 @@ export function App() {
     if (!current) return
     const id = `diff:${current.id}:${path}`
     setDiffTabs((previous) => previous.some((tab) => tab.id === id) ? previous : [...previous, { id, taskId: current.id, path, workspace: current.path, project: current.project }])
-    setActiveDiffId(id)
+    setSelectedTabs((previous) => ({ ...previous, [current.id]: id }))
     setSelectedFiles((previous) => ({ ...previous, [current.path]: path }))
   }
   function closeDiff(id: string) {
     setDiffTabs((previous) => previous.filter((tab) => tab.id !== id))
-    if (activeDiffId === id) {
-      setActiveDiffId('')
-      if (current) setSelectedTabs((previous) => ({ ...previous, [current.id]: current.id }))
-    }
+    diffRefreshes.current.delete(id)
+    diffScrollPositions.current.delete(id)
+    setDiffCache((previous) => {
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
+    if (current && activeDiff?.id === id)
+      setSelectedTabs((previous) => ({ ...previous, [current.id]: current.id }))
   }
   function closeTab(id: string) {
     if (diffTabs.some((tab) => tab.id === id)) {
@@ -524,7 +534,6 @@ export function App() {
     setOpening(true)
   }
   function projectOpened(opened: Project) {
-    setActiveDiffId('')
     setProjects((previous) =>
       previous.some((item) => samePath(item.path, opened.path))
         ? previous
@@ -556,7 +565,6 @@ export function App() {
     setShowSettings(true)
   }
   async function createTask(task: WorkspaceTask) {
-    setActiveDiffId('')
     autoStartTasks.current.set(task.path, task.id)
     setState((previous) => ({
       tasks: previous.tasks.some((item) => item.id === task.id)
@@ -634,14 +642,27 @@ export function App() {
   }
   async function deleteTask(task: WorkspaceTask, localOnly: boolean) {
     setDeletingTaskIds((previous) => [...previous, task.id])
-    if (current?.id === task.id) setActiveDiffId('')
     try {
       const result = await window.desktop.deleteWorktree(task.project, task.path, {
         discardChanges: true,
         localOnly,
       })
       if (result.warning) setError(result.warning)
-      setDiffTabs((previous) => previous.filter((tab) => tab.taskId !== task.id))
+      repositoryRefreshes.current.delete(task.path)
+      sessionInspections.current.delete(task.path)
+      setWorktreeRepositories((previous) => {
+        const next = { ...previous }
+        delete next[task.path]
+        return next
+      })
+      for (const tab of diffTabs) {
+        if (tab.taskId === task.id) closeDiff(tab.id)
+      }
+      setSelectedTabs((previous) => {
+        const next = { ...previous }
+        delete next[task.id]
+        return next
+      })
       setState((previous) => ({
         ...previous,
         tasks: previous.tasks.filter((item) => item.id !== task.id),
@@ -790,7 +811,6 @@ export function App() {
                         className="project-name"
                         title={item.path}
                         onClick={() => {
-                          setActiveDiffId('')
                           setState((previous) => ({
                             ...previous,
                             project: item.path,
@@ -950,12 +970,6 @@ export function App() {
                 })), ...diffTabs.filter((tab) => tab.taskId === current.id).map((tab) => ({ id: tab.id, title: tab.path.split('/').at(-1)!, detail: `${current.name} · ${tab.path}`, kind: 'diff' as const }))] : []}
                 selected={selectedTab}
                 onSelect={(id) => {
-                  const tab = diffTabs.find((tab) => tab.id === id)
-                  if (tab) {
-                    setActiveDiffId(id)
-                    return
-                  }
-                  setActiveDiffId('')
                   if (current) setSelectedTabs((previous) => ({ ...previous, [current.id]: id }))
                 }}
                 onClose={closeTab}
@@ -1004,13 +1018,19 @@ export function App() {
                   />
                   </div>
                 ))}
-                {activeDiff && <DiffView path={activeDiff.path} diff={diff} loading={diffLoading} onClose={() => closeDiff(activeDiff.id)} />}
-                {current && ready && !activeDiff && !startupBlocked && startupChecked && selectedSession && <SessionTab key={`session:${selectedSession.id}`} session={selectedSession}
+                {activeDiff && <DiffView key={activeDiff.id} path={activeDiff.path} diff={diff ?? ''} loading={diff === undefined}
+                  scrollPosition={diffScrollPositions.current.get(activeDiff.id)}
+                  onScrollPosition={(position) => diffScrollPositions.current.set(activeDiff.id, position)}
+                  onClose={() => closeDiff(activeDiff.id)} />}
+                {Object.values(sessions).filter((session) => session.id === visibleSessionId || (
+                  mountedSessions.includes(session.id) && !isExpiredSessionTab(session, sessionTabRetentionDays, sessionTabNow) &&
+                  visibleTasks.some((task) => samePath(session.workspace, task.path) && !isDismissedSubagentTab(session, task.dismissedSubagentTabs?.[session.id]))
+                )).map((session) => <SessionTab key={`session:${session.id}`} session={session} visible={session.id === visibleSessionId}
                   requestDrafts={requestDrafts}
                   setRequestDrafts={setRequestDrafts}
-                  draft={sessionDrafts[selectedSession.id] ?? ''}
-                  setDraft={(value) => setSessionDrafts((previous) => ({ ...previous, [selectedSession.id]: typeof value === 'function' ? value(previous[selectedSession.id] ?? '') : value }))}
-                />}
+                  draft={sessionDrafts[session.id] ?? ''}
+                  setDraft={(value) => setSessionDrafts((previous) => ({ ...previous, [session.id]: typeof value === 'function' ? value(previous[session.id] ?? '') : value }))}
+                />)}
                 {current && ready && !activeDiff && <ProcessPanel key={`processes:${current.path}`} workspace={current.path} />}
                 {!current && !activeDiff && (
                   <div className="welcome">
@@ -1041,18 +1061,24 @@ export function App() {
           changes={
             showChanges ? (
               <aside className="panel changes-panel" aria-label="변경 사항">
-                <RepositoryChanges
-                  key={current?.path}
-                  workspace={current?.path ?? ''}
-                  branch={current?.branch}
-                  repository={changesReady ? repository : emptyRepository}
-                  loading={!!current && (loading || !changesReady)}
-                  selected={selectedFile}
-                  onSelect={openDiff}
-                  onError={(cause) => setError(errorText(cause))}
-                  refresh={refresh}
-                  onRefresh={() => setRefresh((value) => value + 1)}
-                />
+                {state.tasks.filter((task) => task.id === current?.id || Object.hasOwn(worktreeRepositories, task.path)).map((task) => (
+                  <RepositoryChanges
+                    key={task.id}
+                    visible={task.id === current?.id}
+                    workspace={task.path}
+                    branch={task.branch}
+                    repository={worktreeRepositories[task.path] ?? emptyRepository}
+                    loading={!Object.hasOwn(worktreeRepositories, task.path)}
+                    selected={selectedFiles[task.path] ?? ''}
+                    onSelect={openDiff}
+                    onError={(cause) => setError(errorText(cause))}
+                    refresh={refresh}
+                    onRefresh={() => setRefresh((value) => value + 1)}
+                  />
+                ))}
+                {!current && <RepositoryChanges visible workspace="" repository={emptyRepository} loading={false}
+                  selected="" onSelect={openDiff} onError={(cause) => setError(errorText(cause))}
+                  refresh={refresh} onRefresh={() => setRefresh((value) => value + 1)} />}
                 <footer className="changes-footer">
                   <span
                     className={`connection-dot ${connection.connected && connection.authenticated ? 'online' : ''}`}

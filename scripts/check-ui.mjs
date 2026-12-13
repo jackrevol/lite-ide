@@ -1601,7 +1601,7 @@ async function checkBackgroundRefresh(task) {
   })
   try {
     await page.evaluate(() => {
-      const nodes = [document.querySelector('.file-tree'), document.querySelector('.main-diff pre'), document.querySelector('[role="tab"][aria-selected="true"]')]
+      const nodes = [document.querySelector('.repository-changes-view:not([hidden]) .changes-content:not([hidden]) .file-tree'), document.querySelector('.main-diff pre'), document.querySelector('[role="tab"][aria-selected="true"]')]
       globalThis.flickerState = { nodes, removals: 0, text: nodes[1].innerText }
       globalThis.flickerObserver = new MutationObserver((records) => {
         for (const record of records) for (const removed of record.removedNodes)
@@ -1714,6 +1714,18 @@ async function checkRepositoryTree(first, second) {
     await file.click()
     await page.locator('.agent-panel .main-diff').getByText('-IGNORED_UI_BEFORE', { exact: false }).waitFor()
     await page.locator('.agent-panel .main-diff').getByText('+IGNORED_UI_CONTENT', { exact: false }).waitFor()
+    await search.fill('cache[1]')
+    await file.evaluate((node) => { globalThis.savedRepositoryRow = node })
+    await page.locator('.task-row').and(page.getByTitle(second.path, { exact: true })).click()
+    await readyTerminal()
+    await page.locator('.task-row').and(page.getByTitle(first.path, { exact: true })).click()
+    await file.waitFor()
+    assert.equal(await subTab.getAttribute('aria-selected'), 'true')
+    assert.equal(await search.inputValue(), 'cache[1]')
+    assert.equal(await file.evaluate((node) => node === globalThis.savedRepositoryRow), true)
+    await page.evaluate(() => { delete globalThis.savedRepositoryRow })
+    await page.locator('.agent-panel .main-diff').getByText('+IGNORED_UI_CONTENT', { exact: false }).waitFor()
+    await search.fill('')
     await page.getByRole('button', { name: '변경 내용 닫기', exact: true }).click()
     await readyTerminal()
     await cleanTab.click()
@@ -1862,7 +1874,7 @@ async function checkCompactProcessLayout(task) {
     assert.equal(await expiry.isVisible(), true)
     const density = await page.evaluate(() => {
       const list = document.querySelector('.project-list').getBoundingClientRect()
-      const heading = document.querySelector('.changes-heading').getBoundingClientRect()
+      const heading = document.querySelector('.repository-changes-view:not([hidden]) .changes-heading').getBoundingClientRect()
       const tabs = document.querySelector('.agent-tabs-bar').getBoundingClientRect()
       return { listHeight: list.height, headingHeight: heading.height, tabsHeight: tabs.height,
         overflow: document.documentElement.scrollWidth > innerWidth }
@@ -2419,7 +2431,9 @@ async function checkQuestionDraft(first, second) {
   await app.evaluate(({ BrowserWindow }, workspace) => {
     BrowserWindow.getAllWindows()[0].webContents.send('codex:session', {
       id: 'ui-session', workspace, title: '관찰 세션', status: 'waiting',
-      messages: [{ id: 'message', kind: 'assistant', text: '실제 세션 본문 표시' }],
+      messages: [{ id: 'message', kind: 'assistant', text: '실제 세션 본문 표시' },
+        { id: 'command', kind: 'command', text: '집계 명령 기록', detail: '명령 상세 출력' },
+        { id: 'long-message', kind: 'assistant', text: Array.from({ length: 40 }, (_, index) => `스크롤 검증 문단 ${index}`).join('\n\n') }],
       requests: [{ id: 'draft-question', kind: 'questions', title: '답변 초안 검증',
         questions: [{ id: 'q', question: '초안 보존 질문' }] }], updatedAt: Date.now(), canAcceptDirectInput: false,
     })
@@ -2430,11 +2444,19 @@ async function checkQuestionDraft(first, second) {
   await page.getByLabel('초안 보존 질문').fill('탭을 이동해도 유지할 답변')
   await tabs.getByRole('tab', { name: new RegExp(first.name) }).click()
   await tabs.getByRole('tab', { name: /관찰 세션/ }).click()
-  assert.equal(await page.getByLabel('초안 보존 질문').inputValue(), '탭을 이동해도 유지할 답변')
+  const conversation = page.locator('.session-tab-view:not([hidden]) .conversation')
+  assert.equal(await conversation.getByLabel('초안 보존 질문').inputValue(), '탭을 이동해도 유지할 답변')
+  await conversation.getByText('집계 명령 기록', { exact: true }).click()
+  await conversation.evaluate(async (node) => {
+    node.scrollTop = 60
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
   await page.locator('.task-row').and(page.getByTitle(second.path, { exact: true })).click()
   await page.locator('.task-row').and(page.getByTitle(first.path, { exact: true })).click()
-  await tabs.getByRole('tab', { name: /관찰 세션/ }).click()
-  assert.equal(await page.getByLabel('초안 보존 질문').inputValue(), '탭을 이동해도 유지할 답변')
+  assert.equal(await tabs.getByRole('tab', { name: /관찰 세션/ }).getAttribute('aria-selected'), 'true')
+  assert.equal(await conversation.getByLabel('초안 보존 질문').inputValue(), '탭을 이동해도 유지할 답변')
+  assert.equal(await conversation.evaluate((node) => node.scrollTop), 60)
+  assert.equal(await conversation.locator('details[open]').count(), 1)
   await tabs.getByRole('tab', { name: new RegExp(first.name) }).click()
 }
 

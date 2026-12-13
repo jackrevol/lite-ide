@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, GitBranch, GitCompareArrows, LoaderCircle, RefreshCw, Search } from 'lucide-react'
 import type { RepositorySnapshot, SubRepository } from '../../../shared/types'
 import { ChangedFilesTree } from './ChangedFilesTree'
@@ -6,8 +6,9 @@ import { Button } from './ui/button'
 import { TabsPrimitive as Tabs } from './ui/tabs'
 
 export function RepositoryChanges({
-  workspace, branch, repository, loading, selected, onSelect, onError, refresh, onRefresh,
+  visible, workspace, branch, repository, loading, selected, onSelect, onError, refresh, onRefresh,
 }: {
+  visible: boolean
   workspace: string
   branch?: string
   repository: RepositorySnapshot
@@ -22,18 +23,22 @@ export function RepositoryChanges({
   const [error, setError] = useState('')
   const [activeRepository, setActiveRepository] = useState('')
   const [query, setQuery] = useState('')
+  const lastRefresh = useRef<number | undefined>(undefined)
   const { isGitRepository } = repository
 
   useEffect(() => {
     if (!workspace || !isGitRepository) {
+      lastRefresh.current = undefined
       setSubRepositories([])
       setActiveRepository('')
       setError('')
       return
     }
+    if (!visible || lastRefresh.current === refresh) return
     let disposed = false
     void window.desktop.readSubRepositories(workspace).then((result) => {
       if (disposed) return
+      lastRefresh.current = refresh
       setSubRepositories(result)
       setActiveRepository((previous) => result.some((repo) => repo.path === previous) ? previous : '')
       setError('')
@@ -44,7 +49,7 @@ export function RepositoryChanges({
       }
     })
     return () => { disposed = true }
-  }, [workspace, isGitRepository, refresh])
+  }, [workspace, isGitRepository, refresh, visible])
 
   const repositories: SubRepository[] = [
     { path: '', changes: repository.changes, totalChanges: repository.totalChanges },
@@ -53,7 +58,7 @@ export function RepositoryChanges({
   const totalChanges = repositories.reduce((sum, repo) => sum + repo.totalChanges, 0)
   const active = repositories.find((repo) => repo.path === activeRepository) ?? repositories[0]
 
-  return <>
+  return <div className="repository-changes-view" hidden={!visible}>
     <div className="changes-heading">
       <h2>
         <GitCompareArrows size={15} />
@@ -130,5 +135,5 @@ export function RepositoryChanges({
         </div>
       </div>
     )}
-  </>
+  </div>
 }
