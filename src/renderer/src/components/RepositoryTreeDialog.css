@@ -28,9 +28,5 @@ button.repository-ref[aria-pressed='true'] { color: var(--foreground); backgroun
 .repository-graph-heading p { margin-top: 5px; color: var(--muted-foreground); font-size: 11px; }
 .repository-graph-viewport { flex: 1; min-height: 0; overflow: auto; padding-top: 8px; }
 .repository-graph-legend { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 16px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 10px; }
-.ignored-files { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
-.ignored-files h3 { padding: 0 12px; color: var(--muted-foreground); font-size: 11px; }
-.ignored-note { padding: 6px 12px; font-size: 11px; line-height: 1.6; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .file-status.ignored { color: var(--muted-foreground); }
 .ignored-more { margin: 6px 12px; color: var(--muted-foreground); font-size: 11px; }
-.changes-content:has(.ignored-files) > .panel-empty { height: auto; min-height: 100px; }

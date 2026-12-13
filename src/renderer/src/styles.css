@@ -980,6 +980,60 @@
 .muted {
   color: var(--subtle);
 }
+.repository-changes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.repository-tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  margin-bottom: 6px;
+  padding: 0 10px 5px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--border);
+}
+.repository-tabs [role='tab'] {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  max-width: 165px;
+  min-height: 27px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.repository-tabs [role='tab']:hover {
+  background: var(--accent);
+}
+.repository-tabs [role='tab'][aria-selected='true'] {
+  background: var(--selected);
+  color: var(--foreground);
+}
+.repository-tabs [role='tab']:focus-visible {
+  outline-offset: -2px;
+}
+.repository-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.repository-tabs .count {
+  flex-shrink: 0;
+}
+.repository-changes-error {
+  padding: 6px 12px;
+  color: var(--destructive-foreground);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .file-search {
   display: flex;
   align-items: center;

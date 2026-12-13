@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
-  Check,
   ChevronDown,
   ChevronRight,
   FolderOpen,
   GitBranch,
-  GitCompareArrows,
   GitFork,
-  LoaderCircle,
   Moon,
   MoreHorizontal,
   PanelRight,
@@ -30,8 +27,7 @@ import { WorkspacePanels } from './components/WorkspacePanels'
 import { TaskTabs } from './components/TaskTabs'
 import { SessionStatusIndicator } from './components/SessionStatusIndicator'
 import { TaskTerminal } from './components/TaskTerminal'
-import { ChangedFilesTree } from './components/ChangedFilesTree'
-import { SubRepositoryDiffs } from './components/SubRepositoryDiffs'
+import { RepositoryChanges } from './components/RepositoryChanges'
 import { RepositoryTreeDialog } from './components/RepositoryTreeDialog'
 import { StartupPanel } from './components/StartupPanel'
 import { DiffView } from './components/DiffView'
@@ -119,7 +115,6 @@ export function App() {
   const [diffCache, setDiffCache] = useState<Record<string, string>>({})
   const diff = activeDiff ? diffCache[activeDiff.id] ?? '' : ''
   const diffLoading = !!activeDiff && !Object.hasOwn(diffCache, activeDiff.id)
-  const [fileQuery, setFileQuery] = useState('')
   const [search, setSearch] = useState('')
   const [collapsed, setCollapsed] = useState<string[]>([])
   const [newTaskProject, setNewTaskProject] = useState<Project | null>(null)
@@ -153,6 +148,7 @@ export function App() {
   const current = visibleTasks.find((task) => task.id === state.taskId)
   const project = projects.find((item) => item.path === state.project)
   const selectedFile = current ? selectedFiles[current.path] ?? '' : ''
+  const changesReady = !!current && repositoryDirectory.current === current.path
   const currentStartup = current ? startupSnapshots[current.path] : null
   const startupChecked = !!current && Object.hasOwn(startupSnapshots, current.path)
   const startupBlocked = isStartupBlocking(currentStartup)
@@ -1045,78 +1041,18 @@ export function App() {
           changes={
             showChanges ? (
               <aside className="panel changes-panel" aria-label="변경 사항">
-                <div className="changes-heading">
-                  <h2>
-                    <GitCompareArrows size={15} />
-                    변경 사항
-                    <span className="count">{repository.totalChanges}</span>
-                  </h2>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="변경 사항 새로고침"
-                    disabled={!current?.path || loading}
-                    onClick={() => setRefresh((value) => value + 1)}
-                  >
-                    <RefreshCw className={loading ? 'spinning' : ''} />
-                  </Button>
-                </div>
-                <div className="changes-summary">
-                  <GitBranch size={13} />
-                  <span>{current?.branch ?? '작업 공간'}</span>
-                  <span className="muted">Working tree</span>
-                </div>
-                {(repository.changes.length > 0 || repository.totalIgnored > 0) && (
-                  <label className="file-search">
-                    <Search size={13} />
-                    <input
-                      aria-label="변경 파일 검색"
-                      placeholder="파일 검색…"
-                      value={fileQuery}
-                      onChange={(event) => setFileQuery(event.target.value)}
-                    />
-                  </label>
-                )}
-                <div
-                  className="changes-content"
-                >
-                  {loading ? (
-                    <div className="panel-empty">
-                      <LoaderCircle size={20} className="spinning" />
-                      <p>변경 사항 확인 중</p>
-                    </div>
-                  ) : repository.changes.length === 0 ? (
-                    <div className="panel-empty">
-                      {current?.path ? (
-                        <Check size={25} strokeWidth={1.4} />
-                      ) : (
-                        <GitCompareArrows size={25} strokeWidth={1.4} />
-                      )}
-                      <strong>
-                        {!current?.path
-                          ? '작업을 선택해 주세요'
-                          : repository.isGitRepository
-                            ? 'Git 변경 사항이 없습니다'
-                            : 'Git 저장소가 아닙니다'}
-                      </strong>
-                      <p>
-                        {!current?.path
-                          ? '전용 Worktree의 변경 사항이 여기에 표시됩니다.'
-                          : repository.isGitRepository
-                            ? '작업 중인 변경 파일이 여기에 표시됩니다.'
-                            : 'Worktree 연결을 확인하거나 작업 삭제에서 로컬 기록을 정리해 주세요.'}
-                      </p>
-                    </div>
-                  ) : (
-                    <ChangedFilesTree files={repository.changes} query={fileQuery} workspace={current?.path ?? ''} selected={selectedFile} onSelect={openDiff} onError={(cause) => setError(errorText(cause))} />
-                  )}
-                  {repository.totalChanges > 200 && (
-                    <p className="file-limit">
-                      200 / {repository.totalChanges}개 표시
-                    </p>
-                  )}
-                  {current && <SubRepositoryDiffs key={current.path} workspace={current.path} query={fileQuery} selected={selectedFile} onSelect={openDiff} onError={(cause) => setError(errorText(cause))} refresh={refresh} />}
-                </div>
+                <RepositoryChanges
+                  key={current?.path}
+                  workspace={current?.path ?? ''}
+                  branch={current?.branch}
+                  repository={changesReady ? repository : emptyRepository}
+                  loading={!!current && (loading || !changesReady)}
+                  selected={selectedFile}
+                  onSelect={openDiff}
+                  onError={(cause) => setError(errorText(cause))}
+                  refresh={refresh}
+                  onRefresh={() => setRefresh((value) => value + 1)}
+                />
                 <footer className="changes-footer">
                   <span
                     className={`connection-dot ${connection.connected && connection.authenticated ? 'online' : ''}`}
