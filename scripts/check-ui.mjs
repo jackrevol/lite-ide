@@ -1345,6 +1345,9 @@ try {
   observeErrors(page)
   page.setDefaultTimeout(15000)
   await page.getByText(/작업 경로를 사용할 수 없습니다/).first().waitFor()
+  const unavailableChanges = page.getByRole('complementary', { name: '변경 사항', exact: true })
+  await unavailableChanges.getByText('Git 저장소가 아닙니다', { exact: true }).waitFor()
+  assert.equal(await unavailableChanges.getByRole('alert').count(), 0)
   assert.equal((await tasks()).length, 2)
   await page.getByRole('button', { name: `${stale.name} 작업 삭제`, exact: true }).click()
   const cleanup = page.getByRole('dialog', { name: '작업 삭제', exact: true })
@@ -2364,23 +2367,47 @@ async function checkRepositoryFailure(first, second) {
   await page.getByRole('button', { name: '변경 사항 새로고침' }).click()
   await page.getByRole('treeitem', { name, exact: true }).waitFor()
   await app.evaluate(({ ipcMain }, target) => {
-    const original = ipcMain._invokeHandlers.get('repository:inspect')
-    globalThis.repositoryFailureHandler = original
-    ipcMain.removeHandler('repository:inspect')
-    ipcMain.handle('repository:inspect', (event, path) => {
-      if (path === target) throw new Error('REPOSITORY_FAILURE_REGRESSION')
-      return original(event, path)
-    })
+    const channels = ['repository:inspect', 'repository:sub-repositories']
+    let finishInspection
+    const inspecting = new Promise((resolve) => { finishInspection = resolve })
+    const failure = { started: false, subRepositoryRequests: 0, finishInspection, handlers: new Map() }
+    globalThis.repositoryFailure = failure
+    for (const channel of channels) {
+      const original = ipcMain._invokeHandlers.get(channel)
+      failure.handlers.set(channel, original)
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, async (event, path) => {
+        if (path === target) {
+          if (channel === 'repository:inspect') {
+            failure.started = true
+            await inspecting
+            throw new Error('REPOSITORY_FAILURE_REGRESSION')
+          }
+          failure.subRepositoryRequests++
+        }
+        return original(event, path)
+      })
+    }
   }, second.path)
   try {
     await page.locator('.task-row').and(page.getByTitle(second.path, { exact: true })).click()
+    await until(() => app.evaluate(() => globalThis.repositoryFailure.started), '작업의 저장소 확인 시작')
+    const changes = page.getByRole('complementary', { name: '변경 사항', exact: true })
+    await changes.getByText('변경 사항 확인 중', { exact: true }).waitFor()
+    assert.equal(await app.evaluate(() => globalThis.repositoryFailure.subRepositoryRequests), 0)
+    await app.evaluate(() => globalThis.repositoryFailure.finishInspection())
     await page.getByText(/REPOSITORY_FAILURE_REGRESSION/).waitFor()
+    assert.equal(await app.evaluate(() => globalThis.repositoryFailure.subRepositoryRequests), 0)
     assert.equal(await page.getByRole('treeitem', { name, exact: true }).count(), 0)
   } finally {
     await app.evaluate(({ ipcMain }) => {
-      ipcMain.removeHandler('repository:inspect')
-      ipcMain.handle('repository:inspect', globalThis.repositoryFailureHandler)
-      delete globalThis.repositoryFailureHandler
+      const failure = globalThis.repositoryFailure
+      failure.finishInspection()
+      for (const [channel, original] of failure.handlers) {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, original)
+      }
+      delete globalThis.repositoryFailure
     })
     await rm(join(first.path, name))
     await page.locator('.task-row').and(page.getByTitle(first.path, { exact: true })).click()

@@ -22,9 +22,15 @@ export function RepositoryChanges({
   const [error, setError] = useState('')
   const [activeRepository, setActiveRepository] = useState('')
   const [query, setQuery] = useState('')
+  const { isGitRepository } = repository
 
   useEffect(() => {
-    if (!workspace) return
+    if (!workspace || !isGitRepository) {
+      setSubRepositories([])
+      setActiveRepository('')
+      setError('')
+      return
+    }
     let disposed = false
     void window.desktop.readSubRepositories(workspace).then((result) => {
       if (disposed) return
@@ -32,14 +38,17 @@ export function RepositoryChanges({
       setActiveRepository((previous) => result.some((repo) => repo.path === previous) ? previous : '')
       setError('')
     }).catch((cause) => {
-      if (!disposed) setError(cause instanceof Error ? cause.message : String(cause))
+      if (!disposed) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        setError(message.replace(/^Error invoking remote method 'repository:sub-repositories': (?:Error: )?/, ''))
+      }
     })
     return () => { disposed = true }
-  }, [workspace, refresh])
+  }, [workspace, isGitRepository, refresh])
 
   const repositories: SubRepository[] = [
     { path: '', changes: repository.changes, totalChanges: repository.totalChanges },
-    ...subRepositories,
+    ...(isGitRepository ? subRepositories : []),
   ]
   const totalChanges = repositories.reduce((sum, repo) => sum + repo.totalChanges, 0)
   const active = repositories.find((repo) => repo.path === activeRepository) ?? repositories[0]
@@ -79,7 +88,7 @@ export function RepositoryChanges({
               onChange={(event) => setQuery(event.target.value)} />
           </label>
         )}
-        {error && <p className="repository-changes-error" role="alert">{error}</p>}
+        {isGitRepository && error && <p className="repository-changes-error" role="alert">{error}</p>}
         {repositories.map((repo) => (
           <Tabs.Panel key={repo.path} value={repo.path} className="changes-content"
             hidden={repo.path !== active.path} keepMounted>
@@ -96,7 +105,7 @@ export function RepositoryChanges({
             ) : (
               <div className="panel-empty">
                 <Check size={25} strokeWidth={1.4} />
-                {repo.path || repository.isGitRepository ? (
+                {repo.path || isGitRepository ? (
                   <strong>Git 변경 사항이 없습니다</strong>
                 ) : (
                   <>
