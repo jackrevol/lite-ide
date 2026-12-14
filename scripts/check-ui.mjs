@@ -577,6 +577,7 @@ try {
     .locator('.project-name')
     .filter({ hasText: '한글 project' })
     .waitFor()
+  await checkNewTaskModelRefresh()
   await assert.rejects(
     page.evaluate(
       (workspace) =>
@@ -2425,6 +2426,56 @@ async function checkRepositoryFailure(first, second) {
     await page.locator('.task-row').and(page.getByTitle(first.path, { exact: true })).click()
     await readyTerminal()
   }
+}
+
+async function checkNewTaskModelRefresh() {
+  const modelId = 'gpt-6.3-astra'
+  const originalDefaults = await page.evaluate(async (path) => {
+    const settings = await window.desktop.getSettings()
+    const key = window.desktop.platform === 'win32' ? path.toLowerCase() : path
+    return settings.projects[key]
+  }, project)
+  const reconnect = page.getByRole('button', { name: 'Codex 연결 새로고침', exact: true })
+  await until(() => reconnect.isEnabled(), '초기 Codex 모델 조회 완료')
+  await app.evaluate(({ ipcMain }, id) => {
+    const original = ipcMain._invokeHandlers.get('codex:status')
+    let finish
+    const pending = new Promise((resolve) => { finish = resolve })
+    globalThis.modelRefreshTest = { original, finish }
+    ipcMain.removeHandler('codex:status')
+    ipcMain.handle('codex:status', async (event) => {
+      await pending
+      const status = await original(event)
+      return { ...status, models: [...status.models, { id, name: 'GPT-6.3 Astra', efforts: ['high'], defaultEffort: 'high' }] }
+    })
+  }, modelId)
+  const dialog = page.getByRole('dialog', { name: '새 작업', exact: true })
+  try {
+    await page.evaluate(({ path, model }) => window.desktop.updateProjectSettings(path, { baseRef: 'HEAD', model, effort: 'high' }), { path: project, model: modelId })
+    await openTaskCreation()
+    const model = dialog.getByRole('combobox', { name: '메인 에이전트 모델', exact: true })
+    const option = model.locator(`option[value="${modelId}"]`)
+    await dialog.getByRole('status').filter({ hasText: 'Codex 모델 목록을 확인하고 있습니다.' }).waitFor()
+    assert.match(await option.innerText(), /확인 중/)
+    await app.evaluate(() => globalThis.modelRefreshTest.finish())
+    await until(async () => await option.innerText() === 'GPT-6.3 Astra', '새 Codex 모델 반영')
+    assert.equal(await model.inputValue(), modelId)
+    assert.equal(await dialog.getByRole('combobox', { name: '메인 에이전트 추론 수준', exact: true }).inputValue(), 'high')
+    await until(() => dialog.getByRole('button', { name: '만들기', exact: true }).isEnabled(), '갱신된 모델로 작업 생성 가능')
+  } finally {
+    await app.evaluate(({ ipcMain }) => {
+      const { finish, original } = globalThis.modelRefreshTest
+      finish()
+      ipcMain.removeHandler('codex:status')
+      ipcMain.handle('codex:status', original)
+      delete globalThis.modelRefreshTest
+    })
+    if (await dialog.isVisible()) await dialog.getByRole('button', { name: '취소', exact: true }).click()
+    await page.evaluate(({ path, defaults }) => defaults
+      ? window.desktop.updateProjectSettings(path, defaults)
+      : window.desktop.resetProjectSettings(path), { path: project, defaults: originalDefaults })
+  }
+  console.log('모델 목록 갱신 검증 통과: 새 작업을 열면 목록을 다시 확인하고 새 모델과 저장된 추론 수준을 적용합니다.')
 }
 
 async function checkQuestionDraft(first, second) {

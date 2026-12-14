@@ -101,6 +101,7 @@ export function App() {
     models: [],
   })
   const [connecting, setConnecting] = useState(true)
+  const connectionRequest = useRef<Promise<void> | null>(null)
   const [showChanges, setShowChanges] = useState(true)
   const [theme, setTheme] = useState(
     () => localStorage.getItem('lite-ide.theme') ?? 'dark',
@@ -292,20 +293,22 @@ export function App() {
     return () => { disposed = true; clearInterval(timer) }
   }, [ready, current?.path, observedWorkspaces])
 
-  const reconnect = useCallback(async () => {
+  const reconnect = useCallback(() => {
+    if (connectionRequest.current) return connectionRequest.current
     setConnecting(true)
-    try {
-      setConnection(await window.desktop.codexStatus())
-    } catch (cause) {
+    const request = window.desktop.codexStatus().then(setConnection, (cause: unknown) => {
       setConnection({
         connected: false,
         authenticated: false,
         models: [],
         error: errorText(cause),
       })
-    } finally {
+    }).finally(() => {
+      connectionRequest.current = null
       setConnecting(false)
-    }
+    })
+    connectionRequest.current = request
+    return request
   }, [])
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark')
@@ -544,6 +547,7 @@ export function App() {
   const openNewTask = useCallback(async (item: Project) => {
     if (openingTask.current) return
     openingTask.current = true
+    void reconnect()
     try {
       const settings = await window.desktop.getSettings()
       setDefaults(
@@ -559,7 +563,7 @@ export function App() {
     } finally {
       openingTask.current = false
     }
-  }, [])
+  }, [reconnect])
   function manageBaseBranch(item: Project) {
     setSettingsProject(item.path)
     setShowSettings(true)
@@ -1115,14 +1119,8 @@ export function App() {
           project={newTaskProject}
           worktrees={repositories[newTaskProject.path]?.worktrees ?? []}
           connection={connection}
-          initialModel={
-            defaults.model ||
-            (
-              connection.models.find((item) => item.isDefault) ??
-              connection.models[0]
-            )?.id ||
-            ''
-          }
+          checkingModels={connecting}
+          initialModel={defaults.model}
           initialEffort={defaults.effort}
           initialAgentSettings={defaults.agentSettings}
           initialBaseRef={defaults.baseRef}

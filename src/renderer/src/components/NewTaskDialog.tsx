@@ -11,6 +11,7 @@ export function NewTaskDialog({
   project,
   worktrees,
   connection,
+  checkingModels,
   initialModel,
   initialEffort,
   initialAgentSettings,
@@ -22,6 +23,7 @@ export function NewTaskDialog({
   project: Project
   worktrees: Worktree[]
   connection: CodexStatus
+  checkingModels: boolean
   initialModel: string
   initialEffort: string
   initialAgentSettings?: TaskAgentSettings
@@ -76,7 +78,11 @@ export function NewTaskDialog({
   const [error, setError] = useState('')
   const created = useRef<WorkspaceTask | null>(null)
   const submitting = useRef(false)
-  const selectedModel = connection.models.find((item) => item.id === model)
+  const selectedModel = model
+    ? connection.models.find((item) => item.id === model)
+    : connection.models.find((item) => item.isDefault) ?? connection.models[0]
+  const modelId = model || selectedModel?.id || ''
+  const effortValue = effort || (selectedModel?.efforts.includes(selectedModel.defaultEffort) ? selectedModel.defaultEffort : '')
   const invalidModel = !!model && !selectedModel
   const invalidEffort =
     !!effort && !!selectedModel && !selectedModel.efforts.includes(effort)
@@ -90,18 +96,6 @@ export function NewTaskDialog({
   useEffect(() => {
     dialog.current?.showModal()
   }, [])
-  useEffect(() => {
-    if (created.current) return
-    if (model && !connection.models.some((item) => item.id === model)) return
-    const selected =
-      connection.models.find((item) => item.id === model) ??
-      connection.models.find((item) => item.isDefault) ??
-      connection.models[0]
-    if (!selected) return
-    if (selected.id !== model) setModel(selected.id)
-    if (!effort && selected.efforts.includes(selected.defaultEffort))
-      setEffort(selected.defaultEffort)
-  }, [connection.models, model, effort])
   function addRequirementFiles(files: File[]) {
     if (!files.length || submitting.current || created.current) return
     if (advancedSettings.current) advancedSettings.current.open = true
@@ -145,9 +139,9 @@ export function NewTaskDialog({
           path: target,
           branch: tree.branch,
           name: name.trim() || tree.branch,
-          model,
-          effort,
-          agentSettings: taskAgentSettings(agentForm, model),
+          model: modelId,
+          effort: effortValue,
+          agentSettings: taskAgentSettings(agentForm, modelId),
           terminalKind: 'codex',
           initialPrompt: prompt || undefined,
         }
@@ -201,7 +195,7 @@ export function NewTaskDialog({
               메인 에이전트 모델
               <select
                 aria-label="메인 에이전트 모델"
-                value={model}
+                value={modelId}
                 disabled={!connection.models.length}
                 onChange={(event) => {
                   const next = connection.models.find(
@@ -212,10 +206,10 @@ export function NewTaskDialog({
                 }}
               >
                 {!connection.models.length && (
-                  <option value="">연결 후 선택</option>
+                  <option value="">{checkingModels ? '모델 목록 확인 중…' : '연결 후 선택'}</option>
                 )}
                 {invalidModel && (
-                  <option value={model}>{model} (현재 사용 불가)</option>
+                  <option value={model}>{model} ({checkingModels ? '확인 중' : '현재 사용 불가'})</option>
                 )}
                 {connection.models.map((item) => (
                   <option key={item.id} value={item.id}>
@@ -228,7 +222,7 @@ export function NewTaskDialog({
               메인 에이전트 추론 수준
               <select
                 aria-label="메인 에이전트 추론 수준"
-                value={effort}
+                value={effortValue}
                 disabled={
                   !selectedModel ||
                   (!selectedModel.efforts.length && !invalidEffort)
@@ -239,7 +233,7 @@ export function NewTaskDialog({
                   <option value="">기본값</option>
                 )}
                 {invalidEffort && (
-                  <option value={effort}>{effort} (현재 사용 불가)</option>
+                  <option value={effort}>{effort} ({checkingModels ? '확인 중' : '현재 사용 불가'})</option>
                 )}
                 {selectedModel?.efforts.map((item) => (
                   <option key={item} value={item}>
@@ -347,7 +341,10 @@ export function NewTaskDialog({
           </p>
         )}
         {error && <p role="alert">{error}</p>}
-        {(invalidModel || invalidEffort) && (
+        {checkingModels && (invalidModel || invalidEffort || !connection.models.length) && (
+          <p role="status">Codex 모델 목록을 확인하고 있습니다.</p>
+        )}
+        {!checkingModels && (invalidModel || invalidEffort) && (
           <p role="alert">
             프로젝트 기본 모델 또는 추론 수준을 현재 사용할 수 없습니다. 연결을
             확인하거나 이번 작업에 사용할 값을 선택해 주세요.
