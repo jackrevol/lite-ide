@@ -1,0 +1,851 @@
+use anyhow::Result;
+use egui::{Color32 as C, Event, ImeEvent, Key, Rect, vec2};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::{
+    io::{Read, Write},
+    path::Path,
+    sync::mpsc::{self, Receiver},
+    thread,
+};
+use vt100::{Color, Parser};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Codex,
+    Shell,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Shell => "셸",
+        }
+    }
+    pub fn command(self) -> CommandBuilder {
+        match self {
+            Self::Shell => {
+                #[cfg(windows)]
+                let mut shell = CommandBuilder::new("powershell.exe");
+                #[cfg(windows)]
+                shell.arg("-NoLogo");
+                #[cfg(not(windows))]
+                let mut shell = CommandBuilder::new(
+                    std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()),
+                );
+                #[cfg(not(windows))]
+                shell.arg("-l");
+                shell
+            }
+            Self::Codex => {
+                let mut c = CommandBuilder::new(crate::codex::executable());
+                #[cfg(target_os = "macos")]
+                {
+                    // Finder에서 실행해도 Homebrew로 설치한 Codex를 찾을 수 있게 합니다.
+                    let path = std::env::var("PATH").unwrap_or_default();
+                    c.env("PATH", format!("{path}:/opt/homebrew/bin:/usr/local/bin"));
+                }
+                c.args(["--config", "tui.animations=false"]);
+                c
+            }
+        }
+    }
+}
+
+pub fn launch_codex(
+    root: &Path,
+    task: &crate::storage::Task,
+    resume: bool,
+    remote: bool,
+    prompt: &str,
+    images: &[std::path::PathBuf],
+) -> Result<CommandBuilder> {
+    let mut cmd = Kind::Codex.command();
+    if resume {
+        anyhow::ensure!(
+            crate::storage::valid_id(&task.thread),
+            "Codex 대화 ID를 확인해 주세요."
+        );
+        cmd.get_argv_mut()
+            .splice(1..1, ["resume".into(), task.thread.clone().into()]);
+    }
+    if remote {
+        cmd.args(["--remote", "unix://"])
+    }
+    cmd.args(["--cd", crate::git::cli_path(root)?]);
+    cmd.args([
+        "--config",
+        "tui.alternate_screen=\"always\"",
+        "--config",
+        "tui.fullscreen_transcript=true",
+        "--config",
+        "features.tui_workspace=false",
+    ]);
+    cmd.args([
+        "--config",
+        r#"tui.notifications=["approval-requested","plan-mode-prompt","async-question"]"#,
+        "--config",
+        r#"tui.notification_method="osc9""#,
+        "--config",
+        r#"tui.notification_condition="always""#,
+    ]);
+    if !resume {
+        let agent = &task.agent;
+        if agent.style == "delegated" {
+            let mut fields = vec![
+                "enabled=true".into(),
+                "disable_native_tools=false".into(),
+                "expose_spawn_agent_model_overrides=true".into(),
+            ];
+            if let Some(n) = agent.max_concurrent {
+                fields.push(format!(
+                    "max_concurrent_threads_per_session={}",
+                    u64::from(n) + 1
+                ));
+            }
+            let mut hint =
+                "메인은 계획과 검수를 맡고 구현과 테스트는 서브에이전트에 위임하세요.".to_string();
+            if !agent.model.is_empty() || !agent.effort.is_empty() {
+                hint.push_str(" spawn_agent 호출에 fork_turns=none 을 사용하세요.");
+            }
+            if !agent.model.is_empty() {
+                hint.push_str(&format!(" model={}", agent.model));
+            }
+            if !agent.effort.is_empty() {
+                hint.push_str(&format!(" reasoning_effort={}", agent.effort));
+            }
+            for key in [
+                "root_agent_usage_hint_text",
+                "multi_agent_mode_hint_text",
+                "usage_hint_text",
+            ] {
+                fields.push(format!("{key}={}", serde_json::to_string(&hint)?));
+            }
+            cmd.args([
+                "--config",
+                &format!("features.multi_agent_v2={{{}}}", fields.join(",")),
+            ]);
+        } else if agent.style == "single" {
+            cmd.args(["--config","features.multi_agent=false","--config","features.multi_agent_v2={enabled=true,disable_native_tools=true,max_concurrent_threads_per_session=1}"]);
+        }
+        if !task.model.is_empty() && !task.model.starts_with('-') {
+            cmd.args(["--model", &task.model]);
+        }
+        if !task.effort.is_empty() {
+            cmd.args([
+                "--config",
+                &format!(
+                    "model_reasoning_effort={}",
+                    serde_json::to_string(&task.effort)?
+                ),
+            ]);
+        }
+        for path in images {
+            cmd.arg("--image");
+            cmd.arg(path);
+        }
+        if !prompt.trim().is_empty() {
+            cmd.args(["--", prompt]);
+        }
+    }
+    Ok(cmd)
+}
+
+#[derive(Default)]
+struct Replies(
+    Vec<u8>,
+    Option<&'static str>,
+    Option<(u16, u16, String)>,
+    Vec<(String, String)>,
+);
+impl vt100::Callbacks for Replies {
+    fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        if let [b"8", _, url, ..] = params {
+            let (row, col) = screen.cursor_position();
+            if url.is_empty() {
+                if let Some((r, c, target)) = self.2.take()
+                    && row == r
+                    && col > c
+                {
+                    let label = screen.contents_between(r, c, row, col);
+                    if self.3.len() >= 128 {
+                        self.3.remove(0);
+                    }
+                    if !label.trim().is_empty() {
+                        self.3.push((label, target));
+                    }
+                }
+            } else if url.len() <= 4096 {
+                self.2 = Some((row, col, String::from_utf8_lossy(url).to_string()));
+            }
+        }
+        if let [b"9", body, ..] = params {
+            let text = String::from_utf8_lossy(body);
+            if text.starts_with("Question: ") {
+                self.1 = Some("질문에 답변해 주세요.");
+            }
+            if text.starts_with("Plan mode prompt: ") {
+                self.1 = Some("계획을 확인해 주세요.");
+            }
+            if [
+                "Approval requested: ",
+                "Approval requested by ",
+                "Codex wants to edit ",
+            ]
+            .iter()
+            .any(|s| text.starts_with(s))
+            {
+                self.1 = Some("승인을 기다리고 있습니다.");
+            }
+        }
+    }
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        prefix: Option<u8>,
+        _: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        if prefix.is_none() && c == 'n' && params == [&[6][..]] {
+            let (row, col) = screen.cursor_position();
+            self.0
+                .extend_from_slice(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
+        }
+    }
+}
+
+pub struct Terminal {
+    child: Box<dyn Child + Send + Sync>,
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    inbox: Receiver<Vec<u8>>,
+    parser: Parser<Replies>,
+    composition: String,
+    pub closed: bool,
+    pub packets: u64,
+    pub waiting: bool,
+    selection: Option<((u16, u16), (u16, u16))>,
+    root: std::path::PathBuf,
+}
+
+impl Terminal {
+    pub fn open(root: &Path, mut command: CommandBuilder, ctx: egui::Context) -> Result<Self> {
+        let pair = native_pty_system().openpty(PtySize {
+            rows: 36,
+            cols: 96,
+            ..Default::default()
+        })?;
+        command.cwd(crate::git::cli_path(root)?);
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        let mut reader = pair.master.try_clone_reader()?;
+        let writer = pair.master.take_writer()?;
+        let child = pair.slave.spawn_command(command)?;
+        drop(pair.slave);
+        let (tx, inbox) = mpsc::sync_channel(64);
+        thread::spawn(move || {
+            let mut buf = [0; 16384];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            drop(tx);
+            ctx.request_repaint();
+        });
+        let parser =
+            Parser::new_with_callbacks(36.try_into()?, 96.try_into()?, 10_000, Replies::default());
+        Ok(Self {
+            master: pair.master,
+            writer,
+            inbox,
+            child,
+            parser,
+            composition: String::new(),
+            closed: false,
+            packets: 0,
+            waiting: false,
+            selection: None,
+            root: root.to_owned(),
+        })
+    }
+
+    pub fn receive(&mut self) -> Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        while !self.closed {
+            match self.inbox.try_recv() {
+                Ok(buf) => {
+                    self.packets += 1;
+                    self.parser.process(&buf);
+                    let replies = &mut self.parser.callbacks_mut().0;
+                    if !replies.is_empty() {
+                        self.writer.write_all(replies)?;
+                        replies.clear()
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.closed = true;
+                    self.child.try_wait()?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn alert(&mut self) -> Option<&'static str> {
+        let msg = self.parser.callbacks_mut().1.take()?;
+        if self.waiting {
+            return None;
+        }
+        self.waiting = true;
+        Some(msg)
+    }
+    pub fn history(&mut self) -> Vec<String> {
+        let screen = self.parser.screen_mut();
+        let before = screen.scrollback();
+        let (height, width) = screen.size();
+        let height = height.get() as usize;
+        let mut pos = screen.scrollback_len();
+        let mut lines = vec![];
+        while pos > 0 {
+            screen.set_scrollback(pos);
+            lines.extend(screen.rows(0, width.get()).take(pos.min(height)));
+            pos = pos.saturating_sub(height);
+        }
+        screen.set_scrollback(0);
+        lines.extend(screen.rows(0, width.get()));
+        screen.set_scrollback(before);
+        lines
+    }
+    pub fn pid(&self) -> Option<u32> {
+        if self.closed {
+            None
+        } else {
+            self.child.process_id()
+        }
+    }
+    pub fn text(&self) -> String {
+        self.parser.screen().contents()
+    }
+    pub fn input(&mut self, event: &Event) -> Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        let screen = self.parser.screen();
+        let text = match event {
+            Event::Ime(ImeEvent::Preedit(s)) => {
+                self.composition.clone_from(s);
+                return Ok(());
+            }
+            Event::Ime(ImeEvent::Disabled) => {
+                self.composition.clear();
+                return Ok(());
+            }
+            Event::Ime(ImeEvent::Commit(s)) => {
+                self.composition.clear();
+                s.clone()
+            }
+            Event::Text(s) => s.clone(),
+            Event::Paste(s) if screen.bracketed_paste() => {
+                format!("\x1b[200~{}\x1b[201~", s.replace('\x1b', ""))
+            }
+            Event::Paste(s) => s.clone(),
+            Event::Copy if !cfg!(target_os = "macos") => "\x03".into(),
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers: m,
+                ..
+            } if self.composition.is_empty() => {
+                if m.ctrl && key.name().len() == 1 && key.name().as_bytes()[0].is_ascii_alphabetic()
+                {
+                    ((key.name().as_bytes()[0] & 31) as char).to_string()
+                } else {
+                    match key {
+                        Key::Enter if cfg!(windows) && (m.ctrl || m.shift) => {
+                            let modifier = u8::from(m.ctrl) * 8 + u8::from(m.shift) * 16;
+                            self.waiting = false;
+                            self.writer.write_all(
+                                format!(
+                                    "\x1b[13;28;13;1;{modifier};1_\x1b[13;28;13;0;{modifier};1_"
+                                )
+                                .as_bytes(),
+                            )?;
+                            return Ok(());
+                        }
+                        Key::Enter if m.ctrl && m.shift => "\x1b[13;6u",
+                        Key::Enter if m.ctrl => "\x1b[13;5u",
+                        Key::Enter if m.shift => "\x1b[13;2u",
+                        Key::Enter => "\r",
+                        Key::Tab => "\t",
+                        Key::Escape => "\x1b",
+                        Key::Backspace => "\x7f",
+                        Key::Delete => "\x1b[3~",
+                        Key::Home => "\x1b[H",
+                        Key::End => "\x1b[F",
+                        Key::PageUp => "\x1b[5~",
+                        Key::PageDown => "\x1b[6~",
+                        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
+                            let prefix = if screen.application_cursor() {
+                                "\x1bO"
+                            } else {
+                                "\x1b["
+                            };
+                            let end = match key {
+                                Key::ArrowUp => "A",
+                                Key::ArrowDown => "B",
+                                Key::ArrowRight => "C",
+                                _ => "D",
+                            };
+                            return Ok(self
+                                .writer
+                                .write_all(format!("{prefix}{end}").as_bytes())?);
+                        }
+                        _ => return Ok(()),
+                    }
+                    .into()
+                }
+            }
+            _ => return Ok(()),
+        };
+        if text == "\r" || text == "\x03" {
+            self.waiting = false;
+        }
+        self.parser.screen_mut().set_scrollback(0);
+        self.writer.write_all(text.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn draw(&mut self, ui: &mut egui::Ui) -> Result<()> {
+        let (area, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let area = area.shrink(12.);
+        let cell = vec2(8., 18.);
+        let rows = (area.height() / cell.y).clamp(2., 300.) as u16;
+        let cols = (area.width() / cell.x).clamp(10., 500.) as u16;
+        let size = (rows.try_into()?, cols.try_into()?);
+        if self.parser.screen().size() != size {
+            if !self.closed {
+                self.master.resize(PtySize {
+                    rows,
+                    cols,
+                    ..Default::default()
+                })?;
+            }
+            self.parser.set_size(size.0, size.1);
+        }
+        let point = |p: egui::Pos2| {
+            (
+                ((p.y - area.min.y) / cell.y).clamp(0., (rows - 1) as f32) as u16,
+                ((p.x - area.min.x) / cell.x).clamp(0., (cols - 1) as f32) as u16,
+            )
+        };
+        if response.drag_started()
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.selection = Some((point(pos), point(pos)));
+        }
+        if response.dragged()
+            && let Some(pos) = response.interact_pointer_pos()
+            && let Some((_, end)) = &mut self.selection
+        {
+            *end = point(pos);
+        }
+        if response.clicked() {
+            self.selection = None;
+        }
+        let selected = self.selection.map(|(a, b)| (a.min(b), a.max(b)));
+        if ui.is_enabled() && response.hovered() {
+            if let Some(pos) = response.hover_pos() {
+                let (row, col) = point(pos);
+                let screen = self.parser.screen();
+                let line = screen.contents_between(row, 0, row, cols);
+                let before = screen.contents_between(row, 0, row, col);
+                if let Some(target) = find_link(&line, before.len(), &self.parser.callbacks().3) {
+                    response
+                        .clone()
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(&target);
+                    if response.clicked() {
+                        crate::desktop::open(&self.root, &target, false)?;
+                    }
+                }
+            }
+            let delta = ui.input(|i| i.raw_scroll_delta.y);
+            if delta != 0. {
+                let screen = self.parser.screen_mut();
+                if screen.alternate_screen() {
+                    self.writer
+                        .write_all(if delta > 0. { b"\x1b[5~" } else { b"\x1b[6~" })?;
+                } else {
+                    screen.set_scrollback(screen.scrollback().saturating_add_signed(
+                        (delta.signum() * (delta.abs() / cell.y).ceil()) as isize,
+                    ));
+                }
+            }
+        }
+        if ui.is_enabled() && !ui.ctx().wants_keyboard_input() && ui.ctx().current_pass_index() == 0
+        {
+            for event in ui.input(|i| i.events.clone()) {
+                if matches!(event, Event::Copy)
+                    && let Some(((a, b), (c, d))) = selected
+                {
+                    ui.ctx()
+                        .copy_text(self.parser.screen().contents_between(a, b, c, d + 1));
+                    continue;
+                }
+                self.input(&event)?
+            }
+        }
+        let screen = self.parser.screen();
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 4, C::from_rgb(20, 22, 27));
+        let font = egui::FontId::monospace(13.);
+        let position = |r: u16, c: u16| area.min + vec2(c as f32 * cell.x, r as f32 * cell.y);
+        for r in 0..rows {
+            if let Some(((a, b), (y, x))) = selected
+                && r >= a
+                && r <= y
+            {
+                let left = if r == a { b } else { 0 };
+                let right = if r == y { x + 1 } else { cols };
+                painter.rect_filled(
+                    Rect::from_min_max(position(r, left), position(r + 1, right)),
+                    0,
+                    C::from_rgb(46, 79, 100),
+                );
+            }
+            for c in 0..cols {
+                let Some(ch) = screen.cell(r, c) else {
+                    continue;
+                };
+                if ch.is_wide_continuation()
+                    || (!ch.has_contents() && ch.bgcolor() == Color::Default && !ch.inverse())
+                {
+                    continue;
+                }
+                let mut fg = color(ch.fgcolor(), C::from_gray(218));
+                let mut bg = color(ch.bgcolor(), C::TRANSPARENT);
+                if ch.inverse() {
+                    std::mem::swap(&mut fg, &mut bg);
+                    if fg == C::TRANSPARENT {
+                        fg = C::BLACK;
+                    }
+                }
+                let pos = position(r, c);
+                let rect =
+                    Rect::from_min_size(pos, vec2(if ch.is_wide() { 16. } else { 8. }, cell.y));
+                if bg != C::TRANSPARENT {
+                    painter.rect_filled(rect, 0, bg);
+                }
+                if ch.underline() {
+                    painter.line_segment([rect.left_bottom(), rect.right_bottom()], (1., fg));
+                }
+                if ch.has_contents() && ch.contents() != " " {
+                    let tint = if ch.dim() {
+                        fg.gamma_multiply(0.65)
+                    } else {
+                        fg
+                    };
+                    painter.text(
+                        rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        ch.contents(),
+                        font.clone(),
+                        tint,
+                    );
+                }
+            }
+        }
+        let (y, x) = screen.cursor_position();
+        let cursor = Rect::from_min_size(position(y, x), cell);
+        if ui.is_enabled()
+            && !self.closed
+            && screen.scrollback() == 0
+            && !ui.ctx().wants_keyboard_input()
+        {
+            ui.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    rect: area,
+                    cursor_rect: cursor,
+                })
+            });
+            if !screen.hide_cursor() {
+                painter.rect_filled(
+                    Rect::from_min_size(cursor.min, vec2(2., 17.)),
+                    0,
+                    super::MINT,
+                );
+            }
+            if !self.composition.is_empty() {
+                painter.text(
+                    cursor.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    &self.composition,
+                    font,
+                    super::MINT,
+                );
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn color(value: Color, default: C) -> C {
+    match value {
+        Color::Default => default,
+        Color::Rgb(r, g, b) => C::from_rgb(r, g, b),
+        Color::Idx(i @ 0..=15) => {
+            let rgb = [
+                0x20232b, 0xff727f, 0x68d6a4, 0xf6c177, 0x80b7ff, 0xd8a6ff, 0x63dbe1, 0xd9dde5,
+                0x828994, 0xff9499, 0x91efb5, 0xffda93, 0xa4caff, 0xe8c6ff, 0x8eeff6, 0xffffff,
+            ][i as usize];
+            C::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+        }
+        Color::Idx(i @ 16..=231) => {
+            let n = i - 16;
+            let v = |x: u8| if x == 0 { 0 } else { 55 + x * 40 };
+            C::from_rgb(v(n / 36), v(n / 6 % 6), v(n % 6))
+        }
+        Color::Idx(i) => C::from_gray(8 + 10 * (i - 232)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(term: &mut Terminal, marker: &str) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            term.receive()?;
+            if term.text().contains(marker) {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                !term.closed && Instant::now() < deadline,
+                "터미널 출력 대기 실패 {marker}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn resume_keeps_the_exact_id_and_never_resends_the_prompt() -> Result<()> {
+        let task = crate::storage::Task {
+            thread: "aaaaaaab-1111-2222-3333-444444444444".into(),
+            ..Default::default()
+        };
+        let cmd = launch_codex(&std::env::temp_dir(), &task, true, true, "DO_NOT_SEND", &[])?;
+        assert_eq!(cmd.get_argv()[1], "resume");
+        assert_eq!(cmd.get_argv()[2], task.thread.as_str());
+        assert!(!cmd.get_argv().iter().any(|arg| arg == "DO_NOT_SEND"));
+        Ok(())
+    }
+    #[test]
+    fn split_utf8_color_and_cursor_report() {
+        let mut p = Parser::new_with_callbacks(
+            24.try_into().unwrap(),
+            80.try_into().unwrap(),
+            64,
+            Replies::default(),
+        );
+        for byte in "\x1b[32m한글\x1b[0m\x1b[6n".as_bytes() {
+            p.process(&[*byte]);
+        }
+        assert_eq!(p.screen().contents(), "한글");
+        assert_eq!(p.screen().cell(0, 0).unwrap().fgcolor(), Color::Idx(2));
+        assert_eq!(p.callbacks().0, b"\x1b[1;5R");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conpty_accepts_input_and_exits() -> Result<()> {
+        let mut cmd = CommandBuilder::new("cmd.exe");
+        cmd.args(["/D", "/Q"]);
+        let mut term = Terminal::open(&std::env::temp_dir(), cmd, egui::Context::default())?;
+        term.input(&Event::Text(
+            "echo native-%PROCESSOR_ARCHITECTURE%\r".into(),
+        ))?;
+        wait_for(&mut term, "native-AMD64")?;
+        term.input(&Event::Text("exit\r".into()))?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interactive_shell_accepts_input_and_exits() -> Result<()> {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "printf 'ready\\n'; read answer; printf 'received=%s\\n' \"$answer\"",
+        ]);
+        let mut term = Terminal::open(&std::env::temp_dir(), cmd, egui::Context::default())?;
+        wait_for(&mut term, "ready")?;
+        term.input(&Event::Text("한글123\r".into()))?;
+        wait_for(&mut term, "received=한글123")?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "로컬 Codex CLI가 필요한 통합 테스트"]
+    fn installed_codex_uses_pty() -> Result<()> {
+        let mut cmd = Kind::Codex.command();
+        cmd.arg("--version");
+        let mut term = Terminal::open(&std::env::temp_dir(), cmd, egui::Context::default())?;
+        wait_for(&mut term, "codex-cli")
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "별도 설정 폴더로 설치된 Codex 시작 화면을 확인합니다."]
+fn codex_start_screen() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let path = std::env::temp_dir().join(format!("lite-native-codex-{}", std::process::id()));
+    std::fs::create_dir(&path)?;
+    let result = (|| -> Result<()> {
+        let mut cmd = Kind::Codex.command();
+        cmd.env("CODEX_HOME", &path);
+        for name in ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_ACCESS_TOKEN"] {
+            cmd.env_remove(name);
+        }
+        cmd.args(["--config", "check_for_update_on_startup=false"]);
+        let mut term = Terminal::open(&path, cmd, egui::Context::default())?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            term.receive()?;
+            let screen = term.text();
+            if !term.closed
+                && screen.contains("Codex")
+                && (screen.contains("Sign in")
+                    || screen.contains("OpenAI")
+                    || screen.contains("Welcome"))
+            {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                !term.closed && Instant::now() < deadline,
+                "Codex 초기 화면 표시 실패"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    })();
+    std::fs::remove_dir_all(&path)?;
+    result
+}
+
+fn find_link(line: &str, offset: usize, osc: &[(String, String)]) -> Option<String> {
+    if offset >= line.len() {
+        return None;
+    }
+    for (text, url) in osc.iter().rev() {
+        if line
+            .match_indices(text)
+            .any(|(start, _)| (start..start + text.len()).contains(&offset))
+        {
+            return Some(url.clone());
+        }
+    }
+    let left = line.get(..offset)?;
+    let right = line.get(offset..)?;
+    let bracket = left
+        .rfind('(')
+        .filter(|&start| !left[start..].contains(')') && right.contains(')'));
+    let candidate = if let Some(start) = bracket {
+        &line[start + 1..offset + right.find(')')?]
+    } else {
+        let start = left.rfind(' ').map_or(0, |i| i + 1);
+        let end = offset + right.find(' ').unwrap_or(right.len());
+        &line[start..end]
+    }
+    .trim_matches(['<', '>', '"', '\'', '`', ',', '(', ')']);
+    if ["https://", "http://", "file://"]
+        .iter()
+        .any(|s| candidate.starts_with(s))
+    {
+        return Some(candidate.into());
+    }
+    let mut target = candidate;
+    for _ in 0..2 {
+        if let Some((name, n)) = target.rsplit_once(':')
+            && n.parse::<u32>().is_ok()
+        {
+            target = name;
+        }
+    }
+    let ext = Path::new(target)
+        .extension()?
+        .to_str()?
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "md" | "txt"
+            | "pdf"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "json"
+            | "csv"
+            | "xlsx"
+            | "docx"
+            | "pptx"
+            | "rs"
+            | "js"
+            | "ts"
+            | "tsx"
+            | "css"
+            | "java"
+            | "py"
+            | "yaml"
+            | "yml"
+            | "log"
+            | "toml"
+    )
+    .then(|| target.into())
+}
+#[cfg(test)]
+#[test]
+fn fragmented_osc_and_links() {
+    let mut p = Parser::new_with_callbacks(
+        12.try_into().unwrap(),
+        80.try_into().unwrap(),
+        64,
+        Replies::default(),
+    );
+    for c in b"\x1b]9;Question: test\x07\x1b]8;;https://example.com\x07example\x1b]8;;\x07" {
+        p.process(&[*c]);
+    }
+    assert!(p.callbacks().1.is_some());
+    assert_eq!(
+        find_link("example", 1, &p.callbacks().3).as_deref(),
+        Some("https://example.com")
+    );
+    assert_eq!(
+        find_link("문서 (보고서 자료.pdf:15)", 11, &[]).as_deref(),
+        Some("보고서 자료.pdf")
+    );
+    assert!(find_link("x.exe", 0, &[]).is_none());
+}

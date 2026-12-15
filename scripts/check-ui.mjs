@@ -480,7 +480,11 @@ try {
   page = await app.firstWindow()
   observeErrors(page)
   page.setDefaultTimeout(15000)
-  if (process.argv.includes('--repository-only')) {
+  if (process.argv.includes('--compare-native')) {
+    const { compareNative } = await import('../native/compare.mjs')
+    await compareNative({ app, page, task: await setupFocusedTerminal(), snapshot, command, waitScreen, until })
+    assert.deepEqual(errors, [])
+  } else if (process.argv.includes('--repository-only')) {
     const first = await setupFocusedTerminal()
     await createDraftTask()
     const second = (await tasks()).find((task) => task.id !== first.id)

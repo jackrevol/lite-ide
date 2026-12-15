@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { prepareInstallers } from './release-assets.mjs'
 import { fileURLToPath } from 'node:url'
 
 const script = fileURLToPath(new URL('./release.mjs', import.meta.url))
@@ -28,4 +29,19 @@ test('배포는 package.json 버전을 그대로 사용하고 실행 번호나 �
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /package.json 버전/)
   }
+})
+
+test('Windows x64와 Apple Silicon 설치 파일만으로 릴리스 체크섬을 만든다', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lite-release-assets-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const win = 'Lite-IDE-0.19.0-win-x64.exe'
+  const mac = 'Lite-IDE-0.19.0-mac-arm64.dmg'
+  await writeFile(join(directory, win), 'win')
+  await assert.rejects(prepareInstallers(directory, '0.19.0'), /설치 파일 두 개/)
+  await writeFile(join(directory, mac), 'mac')
+  assert.deepEqual(await prepareInstallers(directory, '0.19.0'), [win, mac])
+  const sums = await readFile(join(directory, 'SHA256SUMS.txt'), 'utf8')
+  const lines = sums.trim().split('\n')
+  assert.deepEqual(lines.map((line) => line.slice(66)), [win, mac])
+  for (const line of lines) assert.match(line, /^[a-f0-9]{64}  /)
 })
