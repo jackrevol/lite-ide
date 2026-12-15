@@ -105,7 +105,6 @@ pub(super) fn attachment_ui(ui: &mut Ui, path: &Path, text: &mut String) -> Resu
 
 #[derive(Default)]
 pub(super) struct Panel {
-    pub collapsed: std::collections::HashSet<String>,
     pub diffs: Vec<String>,
     pub ignored: Ignored,
     pub log: bool,
@@ -1058,56 +1057,68 @@ impl Ignored {
         error: &mut Option<String>,
     ) -> Option<String> {
         let mut open = None;
-        ui.collapsing("무시된 파일·폴더", |ui| {
-            if let Some(job) = &self.pending
-                && let Some(result) = job.poll()
-            {
-                self.pending = None;
-                match result {
-                    Ok(data) => self.entries = data,
-                    Err(e) => *error = Some(e.to_string()),
+        e::CollapsingHeader::new("무시된 파일·폴더")
+            .id_salt(root)
+            .show(ui, |ui| {
+                if let Some(job) = &self.pending
+                    && let Some(result) = job.poll()
+                {
+                    self.pending = None;
+                    match result {
+                        Ok(data) => self.entries = data,
+                        Err(e) => *error = Some(e.to_string()),
+                    }
                 }
-            }
-            if self.count == 0 || ui.small_button("다시 읽기").clicked() {
-                self.reload(root, ui.ctx());
-            }
-            if !self.dir.as_os_str().is_empty()
-                && ui.button(format!("← {}", self.dir.display())).clicked()
-            {
-                self.dir.pop();
-                self.reload(root, ui.ctx());
-            }
-            ui.add(e::TextEdit::singleline(&mut self.filter).hint_text("무시 파일 찾기"));
-            let mut enter = None;
-            e::ScrollArea::vertical()
-                .id_salt("ignored")
-                .max_height(195.)
-                .show(ui, |ui| {
-                    for (entry, is_dir) in self.entries.iter().take(self.count) {
-                        if !self.filter.is_empty()
-                            && !entry.to_string_lossy().contains(&self.filter)
-                        {
-                            continue;
-                        }
-                        let label =
-                            format!("{} {}", if *is_dir { "▸" } else { "!!" }, file_name(entry));
-                        if ui.add(e::Button::new(label).truncate()).clicked() {
-                            if *is_dir {
-                                enter = Some(entry.clone())
-                            } else {
-                                open = Some(entry.to_string_lossy().into_owned());
+                if self.count == 0 || ui.small_button("다시 읽기").clicked() {
+                    self.reload(root, ui.ctx());
+                }
+                if !self.dir.as_os_str().is_empty()
+                    && ui
+                        .add(e::Button::new(format!("← {}", self.dir.display())).truncate())
+                        .clicked()
+                {
+                    self.dir.pop();
+                    self.reload(root, ui.ctx());
+                }
+                ui.add(
+                    e::TextEdit::singleline(&mut self.filter)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("무시 파일 찾기"),
+                );
+                let mut enter = None;
+                e::ScrollArea::vertical()
+                    .id_salt("ignored")
+                    .max_height((ui.available_height() * 0.5).min(195.))
+                    .show(ui, |ui| {
+                        for (entry, is_dir) in self.entries.iter().take(self.count) {
+                            if !self.filter.is_empty()
+                                && !entry.to_string_lossy().contains(&self.filter)
+                            {
+                                continue;
+                            }
+                            let label = format!(
+                                "{} {}",
+                                if *is_dir { "▸" } else { "!!" },
+                                file_name(entry)
+                            );
+                            if ui.add(e::Button::new(label).truncate()).clicked() {
+                                if *is_dir {
+                                    enter = Some(entry.clone())
+                                } else {
+                                    open = Some(entry.to_string_lossy().into_owned());
+                                }
                             }
                         }
-                    }
-                    if self.count < self.entries.len() && ui.button("200개 더 보기").clicked() {
-                        self.count += 200;
-                    }
-                });
-            if let Some(path) = enter {
-                self.dir = path;
-                self.reload(root, ui.ctx());
-            }
-        });
+                        if self.count < self.entries.len() && ui.button("200개 더 보기").clicked()
+                        {
+                            self.count += 200;
+                        }
+                    });
+                if let Some(path) = enter {
+                    self.dir = path;
+                    self.reload(root, ui.ctx());
+                }
+            });
         open
     }
 }

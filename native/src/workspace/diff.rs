@@ -28,6 +28,13 @@ impl TreeState {
         let Some((path, body)) = &self.diff else {
             return;
         };
+        let untracked = self
+            .files
+            .iter()
+            .find(|f| &f.path == path)
+            .is_some_and(|f| f.status == "??");
+        let patch = self.panel.diffs.contains(path) && !untracked;
+        let lines: Vec<_> = body.lines().collect();
         let dark = ui.visuals().dark_mode;
         let fill = if dark {
             C::from_rgb(33, 33, 36)
@@ -40,12 +47,29 @@ impl TreeState {
                 bar(ui, 35., |ui| {
                     ui.add_space(12.);
                     let (rect, hover) = ui.allocate_exact_size(
-                        vec2((ui.available_width() - 36.).max(1.), 30.),
+                        vec2(
+                            (ui.available_width() - if untracked { 122. } else { 36. }).max(1.),
+                            30.,
+                        ),
                         e::Sense::hover(),
                     );
-                    chrome::text(ui, rect, path, 10.5, ui.visuals().text_color());
+                    chrome::text(ui, rect, path, 11.5, ui.visuals().text_color());
                     hover.on_hover_text(path);
-                    icon(ui, Icon::Close, "변경 내용 닫기").clicked()
+                    if untracked {
+                        ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                            ui.add_space(7.);
+                            let close = icon(ui, Icon::Close, "변경 내용 닫기").clicked();
+                            ui.label(
+                                Text::new(format!("새 파일  +{}", lines.len()))
+                                    .size(11.5)
+                                    .color(if dark { MINT } else { C::from_rgb(13, 117, 77) }),
+                            );
+                            close
+                        })
+                        .inner
+                    } else {
+                        icon(ui, Icon::Close, "변경 내용 닫기").clicked()
+                    }
                 })
             })
             .inner;
@@ -53,26 +77,13 @@ impl TreeState {
             self.close_file(&path.clone(), error);
             return;
         }
-        let untracked = self
-            .files
-            .iter()
-            .find(|f| &f.path == path)
-            .is_some_and(|f| f.status == "??");
-        let patch = untracked
-            || body.starts_with("diff --git ")
-            || body.starts_with("스테이징\ndiff --git ")
-            || body.starts_with("작업 폴더\ndiff --git ");
-        let lines: Vec<_> = body.split('\n').collect();
-        let header = if untracked {
-            vec![
-                format!("diff --git a/{path} b/{path}"),
-                "new file".into(),
-                "--- /dev/null".into(),
-                format!("+++ b/{path}"),
-            ]
-        } else {
-            vec![]
-        };
+        if lines.is_empty() {
+            ui.add_space(24.);
+            ui.vertical_centered(|ui| {
+                ui.label(Text::new("빈 파일입니다.").weak());
+            });
+            return;
+        }
         ui.add_space(9.);
         ui.spacing_mut().scroll = e::style::ScrollStyle::solid();
         ui.spacing_mut().interact_size.y = 22.;
@@ -80,20 +91,17 @@ impl TreeState {
         e::ScrollArea::both()
             .auto_shrink([false, false])
             .id_salt((self.repo_path(), path))
-            .show_rows(ui, 22., lines.len() + header.len(), |ui, rows| {
+            .show_rows(ui, 22., lines.len(), |ui, rows| {
                 for i in rows {
                     let added;
-                    let line = if let Some(h) = header.get(i) {
-                        h.as_str()
-                    } else if untracked {
-                        added = format!("+{}", lines[i - header.len()]);
+                    let line = if untracked {
+                        added = format!("+{}", lines[i]);
                         &added
                     } else {
                         lines[i]
                     };
-                    let (fg, bg) = if patch
-                        && line.starts_with('+')
-                        && (untracked && i >= header.len() || !line.starts_with("+++"))
+                    let (fg, bg) = if untracked
+                        || (patch && line.starts_with('+') && !line.starts_with("+++ "))
                     {
                         (
                             if dark {
@@ -103,7 +111,7 @@ impl TreeState {
                             },
                             C::from_rgba_unmultiplied(74, 222, 128, 16),
                         )
-                    } else if patch && line.starts_with('-') && !line.starts_with("---") {
+                    } else if patch && line.starts_with('-') && !line.starts_with("--- ") {
                         (
                             if dark {
                                 C::from_rgb(216, 132, 123)

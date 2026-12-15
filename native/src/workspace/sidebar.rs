@@ -193,9 +193,10 @@ impl Workspace {
                             vec2((ui.available_width() - 72.).max(40.), 31.),
                             Sense::click(),
                         );
+                        chrome::highlight(ui, r.shrink2(vec2(5., 1.)), false, row.hovered());
                         chrome::draw(
                             ui,
-                            r.left_center() + vec2(14., 0.),
+                            r.left_center() + vec2(16., 0.),
                             if folded { Icon::Right } else { Icon::Down },
                             MUTED,
                         );
@@ -259,19 +260,9 @@ impl Workspace {
                                 Sense::click(),
                             );
                             let active = i == self.index;
-                            if active || row.hovered() {
-                                ui.painter().rect_filled(r, 5, chrome::selected(ui));
-                            }
-                            if active {
-                                ui.painter().rect_filled(
-                                    Rect::from_center_size(
-                                        r.left_center() + vec2(1., 0.),
-                                        vec2(2., 27.),
-                                    ),
-                                    1,
-                                    chrome::ACCENT,
-                                );
-                            }
+                            let background =
+                                Rect::from_min_max(r.min + vec2(6., 1.), r.max - vec2(1., 1.));
+                            chrome::highlight(ui, background, active, row.hovered());
                             let status = s.status(Kind::Codex);
                             chrome::indicator(ui, r.left_center() + vec2(26., 0.), status);
                             let label = if s.task.name.is_empty() {

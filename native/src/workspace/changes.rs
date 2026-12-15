@@ -1,0 +1,614 @@
+use super::*;
+use std::collections::HashSet;
+
+#[derive(Default)]
+struct Filters {
+    search: String,
+    collapsed: HashSet<String>,
+}
+
+enum Row {
+    Folder {
+        path: String,
+        depth: usize,
+        count: usize,
+        expanded: bool,
+    },
+    File {
+        index: usize,
+        depth: usize,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct View {
+    pub branch: Option<String>,
+    pub counts: HashMap<PathBuf, usize>,
+    pending: Option<mpsc::Receiver<(PathBuf, usize)>>,
+    saved: HashMap<PathBuf, Filters>,
+    filter: Filters,
+    rows: Vec<Row>,
+    matches: usize,
+}
+
+impl View {
+    pub fn switch(&mut self, previous: PathBuf, next: &Path) {
+        self.saved
+            .insert(previous, std::mem::take(&mut self.filter));
+        self.filter = self.saved.remove(next).unwrap_or_default();
+        self.branch = None;
+        self.rows.clear();
+        self.matches = 0;
+    }
+
+    pub fn retain(&mut self, repos: &[PathBuf]) {
+        self.pending = None;
+        self.saved.retain(|path, _| repos.contains(path));
+        self.counts.retain(|path, _| repos.contains(path));
+    }
+
+    // Only scan inactive repositories on discovery or explicit refresh.
+    pub fn scan_counts(&mut self, ctx: &e::Context, repos: &[PathBuf], active: usize) {
+        if repos.len() < 2 {
+            return;
+        }
+        let mut others = repos.to_vec();
+        others.remove(active);
+        self.counts.retain(|p, _| p == &repos[active]);
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for path in others {
+                if let Ok(count) = git::change_count(&path) {
+                    if tx.send((path, count)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
+
+    pub fn poll_counts(&mut self) {
+        if let Some(rx) = &self.pending {
+            loop {
+                match rx.try_recv() {
+                    Ok((path, count)) => {
+                        self.counts.entry(path).or_insert(count);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.pending = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn rebuild(&mut self, files: &[Change]) {
+        self.rows.clear();
+        self.matches = 0;
+        let query = self.filter.search.to_lowercase();
+        let mut stack: Vec<usize> = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            if !query.is_empty() && !file.path.to_lowercase().contains(&query) {
+                continue;
+            }
+            self.matches += 1;
+            let mut depth = 0;
+            let mut visible = true;
+            for (end, _) in file.path.trim_end_matches('/').match_indices('/') {
+                let prefix = &file.path[..end];
+                if !stack.get(depth).is_some_and(
+                    |&i| matches!(&self.rows[i], Row::Folder {path, ..} if path == prefix),
+                ) {
+                    stack.truncate(depth);
+                    stack.push(self.rows.len());
+                    self.rows.push(Row::Folder {
+                        path: prefix.to_owned(),
+                        depth,
+                        count: 0,
+                        expanded: !query.is_empty() || !self.filter.collapsed.contains(prefix),
+                    });
+                }
+                if let Row::Folder {
+                    count, expanded, ..
+                } = &mut self.rows[stack[depth]]
+                {
+                    *count += 1;
+                    if !*expanded {
+                        visible = false;
+                        break;
+                    }
+                }
+                depth += 1;
+            }
+            if visible {
+                self.rows.push(Row::File { index, depth });
+            }
+        }
+    }
+}
+
+fn repo_tabs(ui: &mut Ui, state: &TreeState) -> usize {
+    let mut selected = state.repo;
+    if state.repos.len() < 2 {
+        return selected;
+    }
+    bar(ui, 35., |ui| {
+        ui.add_space(5.);
+        // Keep whole tabs and their hover frames in view, including at the minimum panel width.
+        let width = ui.available_width() - 33.;
+        let slots = ((width / 80.) as usize).clamp(2, state.repos.len());
+        let start = (state.repo + 2)
+            .saturating_sub(slots)
+            .clamp(1, state.repos.len() + 1 - slots);
+        let main_width = 80.;
+        let other_width = (width - main_width) / (slots - 1) as f32 - ui.spacing().item_spacing.x;
+        for i in std::iter::once(0).chain(start..start + slots - 1) {
+            let path = &state.repos[i];
+            let (name, width) = if i == 0 {
+                ("메인 레포".to_owned(), main_width)
+            } else {
+                (file_name(path), other_width)
+            };
+            let tab = chrome::repo_tab(
+                ui,
+                &name,
+                state.repo == i,
+                state.view.counts.get(path).copied(),
+                width,
+            )
+            .on_hover_text(path.display().to_string());
+            if tab.clicked() {
+                selected = i;
+            }
+        }
+        e::Popup::menu(&icon(ui, Icon::Down, "전체 저장소")).show(|ui| {
+            chrome::compact(ui);
+            ui.set_width(265.);
+            e::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                for (i, path) in state.repos.iter().enumerate() {
+                    let name = if i == 0 {
+                        "메인 레포".into()
+                    } else {
+                        path.strip_prefix(&state.tree.root)
+                            .unwrap_or(path)
+                            .to_string_lossy()
+                    };
+                    let count = state
+                        .view
+                        .counts
+                        .get(path)
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "–".into());
+                    let (r, row) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 29.), e::Sense::click());
+                    chrome::highlight(ui, r, i == selected, row.hovered());
+                    let mut label = r;
+                    label.min.x += 11.;
+                    label.max.x -= 48.;
+                    chrome::text(ui, label, &name, 12., ui.visuals().text_color());
+                    ui.painter().text(
+                        r.right_center() - vec2(10., 0.),
+                        e::Align2::RIGHT_CENTER,
+                        count,
+                        e::FontId::proportional(11.5),
+                        ui.visuals().weak_text_color(),
+                    );
+                    if row.on_hover_text(path.display().to_string()).clicked() {
+                        selected = i;
+                        ui.close();
+                    }
+                }
+            });
+        });
+    });
+    selected
+}
+
+fn search(ui: &mut Ui, state: &mut TreeState) {
+    let mut changed = false;
+    Frame::new()
+        .inner_margin(e::Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            Frame::new()
+                .corner_radius(5)
+                .stroke(chrome::rule(ui))
+                .inner_margin(e::Margin::symmetric(5, 1))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        place_icon(ui, Icon::Search);
+                        let query = &mut state.view.filter.search;
+                        let width = ui.available_width() - 29.;
+                        let input = ui.add(
+                            e::TextEdit::singleline(query)
+                                .frame(false)
+                                .hint_text("파일 검색")
+                                .desired_width(width),
+                        );
+                        changed = input.changed();
+                        if !query.is_empty()
+                            && (input.lost_focus() && ui.input(|i| i.key_pressed(e::Key::Escape))
+                                || icon(ui, Icon::Close, "검색어 지우기").clicked())
+                        {
+                            query.clear();
+                            changed = true;
+                        }
+                    });
+                });
+        });
+    if changed {
+        state.view.rebuild(&state.files);
+    }
+}
+
+fn file_label(ui: &Ui, mut rect: e::Rect, label: &str) {
+    let color = ui.visuals().text_color();
+    let font = e::FontId::proportional(12.);
+    let width = |s: &str| {
+        ui.painter()
+            .layout_no_wrap(s.into(), font.clone(), color)
+            .size()
+            .x
+    };
+    if width(label) > rect.width()
+        && let Some((stem, ext)) = label.rsplit_once('.')
+        && !stem.is_empty()
+        && !ext.is_empty()
+    {
+        let tail = stem
+            .char_indices()
+            .rev()
+            .nth(2)
+            .map_or(stem.len(), |(i, _)| i);
+        let suffix = &label[tail..];
+        let suffix_width = width(suffix);
+        if suffix_width + 35. < rect.width() {
+            let mut job = e::text::LayoutJob::simple_singleline(stem.into(), font, color);
+            job.wrap = e::text::TextWrapping::truncate_at_width(rect.width() - suffix_width);
+            let line = ui.painter().layout_job(job);
+            let origin = rect.left_center() - vec2(0., line.size().y / 2.);
+            rect.min.x += line.size().x;
+            ui.painter().galley(origin, line, color);
+            chrome::text(ui, rect, suffix, 12., color);
+            return;
+        }
+    }
+    chrome::text(ui, rect, label, 12., color);
+}
+
+fn status_label(status: &str, dark: bool) -> (&str, &'static str, C) {
+    let added = if dark { MINT } else { C::from_rgb(13, 117, 77) };
+    let removed = if dark { RED } else { C::from_rgb(182, 42, 49) };
+    let modified = if dark {
+        C::from_rgb(249, 196, 123)
+    } else {
+        C::from_rgb(145, 88, 9)
+    };
+    match status {
+        "??" => ("U", "추적되지 않은 파일", added),
+        "A" => ("A", "추가됨", added),
+        "D" => ("D", "삭제됨", removed),
+        "M" | "MM" => (status, "수정됨", modified),
+        "AA" | "DD" | "AU" | "UA" | "DU" | "UD" | "UU" => (status, "병합 충돌", removed),
+        _ => (status, "변경됨", modified),
+    }
+}
+
+impl Workspace {
+    pub(super) fn changes(&mut self, ui: &mut Ui) {
+        chrome::compact(ui);
+        let mut refresh = false;
+        e::TopBottomPanel::bottom("connection")
+            .frame(Frame::new().inner_margin(e::Margin::symmetric(10, 4)))
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let ok = self.monitor.report.quota.checked.is_some()
+                        && self.monitor.error.is_empty();
+                    let (r, _) = ui.allocate_exact_size(vec2(9., 10.), e::Sense::hover());
+                    ui.painter()
+                        .circle_filled(r.center(), 2.8, if ok { MINT } else { MUTED });
+                    ui.label(muted(if ok {
+                        "Codex 계정 연결됨"
+                    } else if self.monitor.report.quota.checked.is_none()
+                        && self.monitor.error.is_empty()
+                        && self.monitor.report.error.is_empty()
+                    {
+                        "Codex 연결 중"
+                    } else {
+                        "Codex 연결 확인 필요"
+                    }));
+                    ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                        refresh = icon(ui, Icon::Refresh, "Codex 다시 연결").clicked();
+                    });
+                });
+            });
+        if refresh {
+            self.monitor.refresh();
+            ui.ctx().request_repaint();
+        }
+        let count = self.trees.get(self.index).and_then(|state| {
+            state
+                .repos
+                .iter()
+                .map(|p| state.view.counts.get(p).copied())
+                .sum::<Option<usize>>()
+        });
+        bar(ui, 37., |ui| {
+            ui.add_space(9.);
+            place_icon(ui, Icon::Graph);
+            ui.label("변경 사항");
+            if let Some(count) = count {
+                chrome::badge(ui, count);
+            }
+            ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                ui.add_space(9.);
+                if icon(ui, Icon::Refresh, "변경 사항 새로고침").clicked()
+                    && let Some(state) = self.trees.get_mut(self.index)
+                {
+                    state.scanned = false;
+                    state.refresh(ui.ctx());
+                    ui.ctx().request_repaint();
+                }
+            });
+        });
+        let Some(state) = self.trees.get_mut(self.index) else {
+            return;
+        };
+        // 탭과 파일 목록 위에 스크롤바가 겹치지 않도록 각각 공간을 둡니다.
+        ui.spacing_mut().scroll = e::style::ScrollStyle {
+            bar_width: 5.,
+            bar_inner_margin: 2.,
+            bar_outer_margin: 1.,
+            ..e::style::ScrollStyle::solid()
+        };
+        let repo = repo_tabs(ui, state);
+        if repo != state.repo {
+            state.switch_repo(repo);
+            state.refresh(ui.ctx());
+        }
+        let root = state.repo_path().to_owned();
+        ui.push_id(&root, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(9.);
+                place_icon(ui, Icon::Branch);
+                let branch = if state.repo == 0 {
+                    &state.tree.branch
+                } else {
+                    state.view.branch.as_deref().unwrap_or("–")
+                };
+                let (r, hover) = ui.allocate_exact_size(
+                    vec2((ui.available_width() - 80.).max(30.), 27.),
+                    e::Sense::hover(),
+                );
+                chrome::text(ui, r, branch, 11.5, ui.visuals().weak_text_color());
+                hover.on_hover_text(branch);
+                ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                    ui.add_space(9.);
+                    if !state.view.filter.search.is_empty() {
+                        ui.label(
+                            Text::new(format!("{} / {}", state.view.matches, state.files.len()))
+                                .weak()
+                                .size(11.),
+                        );
+                    } else if state.repos.len() > 1
+                        && let Some(n) = state.view.counts.get(&root)
+                    {
+                        ui.label(Text::new(format!("{n}개 파일")).weak().size(11.));
+                    }
+                });
+            });
+            search(ui, state);
+        });
+        let mut open = None;
+        if ((self.monitor.enabled && self.directory.is_some()) || self.fixture_dir.is_some())
+            && let Some(path) = Frame::new()
+                .inner_margin(e::Margin::symmetric(7, 1))
+                .show(ui, |ui| state.panel.ignored.ui(ui, &root, &mut self.error))
+                .inner
+        {
+            let change = Change {
+                status: "??".into(),
+                path: path.clone(),
+            };
+            match git::preview(&root, &change) {
+                Ok(body) => {
+                    state.diff = Some((path, body));
+                    state.tab = Tab::Diff;
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        self.diff_button = None;
+        self.second_file = None;
+        let mut toggle = None;
+        let filtered = !state.view.filter.search.is_empty();
+        if state.view.rows.is_empty() {
+            let (glyph, message) =
+                if state.files.is_empty() && state.changes.is_some() && state.view.branch.is_none()
+                {
+                    (Icon::Refresh, "변경 사항 확인 중")
+                } else if filtered {
+                    (Icon::Search, "일치하는 파일이 없습니다.")
+                } else {
+                    (Icon::Check, "검토할 변경이 없습니다.")
+                };
+            ui.add_space((ui.available_height() * 0.39).max(0.));
+            ui.vertical_centered(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(20., 30.), e::Sense::hover());
+                chrome::draw(ui, rect.center(), glyph, ui.visuals().weak_text_color());
+                ui.label(Text::new(message).weak());
+            });
+            return;
+        }
+        ui.add_space(4.);
+        e::ScrollArea::vertical()
+            .id_salt(("change-list", &root, filtered))
+            .auto_shrink([false, false])
+            .show_rows(ui, 27., state.view.rows.len(), |ui, rows| {
+                for index in rows {
+                    let item = &state.view.rows[index];
+                    let (rect, row) = ui.allocate_exact_size(
+                        vec2(ui.available_width().max(30.), 27.),
+                        if filtered && matches!(item, Row::Folder { .. }) {
+                            e::Sense::hover()
+                        } else {
+                            e::Sense::click()
+                        },
+                    );
+                    let rect = rect.shrink2(vec2(6., 1.));
+                    let weak = ui.visuals().weak_text_color();
+                    let indent = |depth: usize| (depth as f32 * 13.).min(rect.width() * 0.32);
+                    let (i, depth) = match item {
+                        Row::Folder {
+                            path,
+                            depth,
+                            count,
+                            expanded,
+                        } => {
+                            chrome::highlight(ui, rect, false, row.hovered() && !filtered);
+                            let origin = rect.left_center() + vec2(10. + indent(*depth), 0.);
+                            chrome::draw(
+                                ui,
+                                origin,
+                                if *expanded { Icon::Down } else { Icon::Right },
+                                weak,
+                            );
+                            chrome::draw(ui, origin + vec2(18., 0.), Icon::Folder, weak);
+                            let mut name = rect;
+                            name.min.x = origin.x + 32.;
+                            name.max.x -= 43.;
+                            chrome::text(
+                                ui,
+                                name,
+                                path.rsplit('/').next().unwrap_or(path),
+                                12.,
+                                ui.visuals().text_color(),
+                            );
+                            ui.painter().text(
+                                rect.right_center() - vec2(8., 0.),
+                                e::Align2::RIGHT_CENTER,
+                                count,
+                                e::FontId::proportional(11.),
+                                weak,
+                            );
+                            if row.on_hover_text(path).clicked() && !filtered {
+                                toggle = Some(path.clone());
+                            }
+                            continue;
+                        }
+                        Row::File { index, depth } => (*index, *depth),
+                    };
+                    let file = &state.files[i];
+                    let selected = state.tab == Tab::Diff
+                        && state.diff.as_ref().is_some_and(|(p, _)| p == &file.path);
+                    chrome::highlight(ui, rect, selected, row.hovered());
+                    let (status, description, color) =
+                        status_label(&file.status, ui.visuals().dark_mode);
+                    let start = rect.left_center() + vec2(15. + indent(depth), 0.);
+                    chrome::draw(ui, start, Icon::File, weak);
+                    let mut name = rect;
+                    name.min.x = start.x + 14.;
+                    name.max.x -= 29.;
+                    file_label(ui, name, &file_name(Path::new(&file.path)));
+                    ui.painter().text(
+                        rect.right_center() - vec2(8., 0.),
+                        e::Align2::RIGHT_CENTER,
+                        status,
+                        e::FontId::monospace(11.5),
+                        color,
+                    );
+                    let row = row.on_hover_ui(|ui| {
+                        ui.label(&file.path);
+                        ui.label(Text::new(description).color(color));
+                    });
+                    if self.diff_button.is_none() {
+                        self.diff_button = Some(row.rect.center());
+                    } else if self.fixture_dir.is_some() {
+                        self.second_file.get_or_insert(row.rect.center());
+                    }
+                    row.context_menu(|ui| {
+                        for (label, reveal) in
+                            [("기본 앱으로 열기", false), ("폴더에서 보기", true)]
+                        {
+                            if ui.button(label).clicked() {
+                                self.error =
+                                    crate::desktop::open(state.repo_path(), &file.path, reveal)
+                                        .err()
+                                        .map(|e| e.to_string());
+                                ui.close();
+                            }
+                        }
+                        if ui.button("경로 복사").clicked() {
+                            ui.ctx().copy_text(
+                                state.repo_path().join(&file.path).display().to_string(),
+                            );
+                            ui.close();
+                        }
+                    });
+                    if row.clicked() {
+                        open = Some(i)
+                    }
+                }
+            });
+        if let Some(path) = toggle {
+            if !state.view.filter.collapsed.remove(&path) {
+                state.view.filter.collapsed.insert(path);
+            }
+            state.view.rebuild(&state.files);
+        }
+        if let Some(i) = open {
+            self.error = state.open_file(i).err().map(|e| e.to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_reveals_nested_matches_without_losing_repo_folds() {
+        let mut view = View::default();
+        let files = ["src/a", "src/b/가.rs", "src/b/나.rs", "src-other/x"].map(|path| Change {
+            path: path.into(),
+            status: "M".into(),
+        });
+        view.filter.collapsed.insert("src".into());
+        view.rebuild(&files);
+        assert!(matches!(
+            view.rows[0],
+            Row::Folder {
+                count: 3,
+                expanded: false,
+                ..
+            }
+        ));
+        assert_eq!(view.rows.len(), 3);
+        view.filter.search = "B/가".into();
+        view.rebuild(&files);
+        assert_eq!(view.matches, 1);
+        assert!(matches!(
+            view.rows[..],
+            [
+                Row::Folder { count: 1, .. },
+                Row::Folder { count: 1, .. },
+                Row::File { index: 1, depth: 2 }
+            ]
+        ));
+        view.switch("main".into(), Path::new("api"));
+        view.rebuild(&files);
+        assert_eq!(view.matches, 4);
+        assert!(matches!(view.rows[0], Row::Folder { expanded: true, .. }));
+        view.switch("api".into(), Path::new("main"));
+        assert_eq!(view.filter.search, "B/가");
+        assert!(view.filter.collapsed.contains("src"));
+        view.filter.search = "검색 결과 없음".into();
+        view.rebuild(&files);
+        assert!(view.rows.is_empty());
+    }
+}

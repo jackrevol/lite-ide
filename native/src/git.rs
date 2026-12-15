@@ -67,12 +67,19 @@ pub fn worktrees(root: &Path) -> Result<Vec<Worktree>> {
     Ok(trees)
 }
 
-pub fn changes(root: &Path) -> Result<Vec<Change>> {
-    let data = git(
+fn porcelain(root: &Path) -> Result<String> {
+    git(
         root,
         &["status", "--porcelain=v1", "-z", "--no-renames", "-uall"],
-    )?;
-    Ok(data
+    )
+}
+
+pub fn change_count(root: &Path) -> Result<usize> {
+    Ok(porcelain(root)?.bytes().filter(|b| *b == 0).count())
+}
+
+pub fn changes(root: &Path) -> Result<Vec<Change>> {
+    Ok(porcelain(root)?
         .split_terminator('\0')
         .filter_map(|line| {
             Some(Change {
@@ -424,6 +431,7 @@ mod tests {
         git(&dir, &["add", "--", name])?;
         fs::write(dir.join(name), "second\n")?;
         let list = changes(&dir)?;
+        assert_eq!(change_count(&dir)?, list.len());
         let diff = preview(&dir, &list[0])?;
         assert!(diff.contains("+first") && diff.contains("+second"));
         assert_eq!(worktrees(&dir)?[0].branch, "main");

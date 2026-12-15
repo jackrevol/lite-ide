@@ -840,8 +840,18 @@ mod tests {
         assert_eq!(tree.task.name, "작업 이름");
         tree.set_repos(git::subrepos(&b)?);
         tree.switch_repo(1);
+        assert!(
+            Command::new("git")
+                .args(["symbolic-ref", "HEAD", "refs/heads/sub-branch"])
+                .current_dir(&sub)
+                .status()?
+                .success()
+        );
         fs::write(sub.join("파일.txt"), "처음")?;
         tree.set_changes(Changes::read(tree.repo_path(), None)?)?;
+        assert_eq!(tree.view.branch.as_deref(), Some("sub-branch"));
+        assert_eq!(tree.tree.branch, "main");
+        assert_eq!(tree.view.counts.get(&sub), Some(&1));
         tree.open_file(0)?;
         tree.set_repos(vec![b.join("added"), sub.clone()]);
         assert_eq!(tree.repo_path(), sub);

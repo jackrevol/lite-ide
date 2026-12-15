@@ -1,4 +1,27 @@
+use serde::Deserialize;
 use serde_json::Value;
+
+// 대화 본문과 도구 출력은 터미널로 그대로 전달하고 상태 판정에 필요한 필드만 읽습니다.
+#[derive(Deserialize)]
+pub(super) struct Turn {
+    #[serde(default)]
+    pub status: Value,
+}
+
+#[derive(Deserialize)]
+struct Notification {
+    method: String,
+    params: Params,
+}
+#[derive(Deserialize)]
+struct Params {
+    #[serde(rename = "threadId")]
+    id: String,
+    #[serde(default)]
+    status: Value,
+    turn: Option<Turn>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Disconnected,
@@ -32,7 +55,7 @@ impl Status {
             Self::Completed | Self::Idle | Self::Failed | Self::Interrupted
         )
     }
-    fn read(status: &Value, turn: &Value) -> Self {
+    pub(super) fn read(status: &Value, turn: &Value) -> Self {
         if status["activeFlags"].as_array().is_some_and(|flags| {
             flags
                 .iter()
@@ -75,13 +98,11 @@ impl Status {
         {
             return None;
         }
-        let v: Value = serde_json::from_str(text).ok()?;
-        let p = &v["params"];
-        let id = p["threadId"].as_str()?;
-        let state = match v["method"].as_str()? {
-            "thread/status/changed" => Self::read(&p["status"], &Value::Null),
+        let Notification { method, params } = serde_json::from_str(text).ok()?;
+        let state = match method.as_str() {
+            "thread/status/changed" => Self::read(&params.status, &Value::Null),
             "turn/started" => Self::Running,
-            "turn/completed" => match p["turn"]["status"].as_str() {
+            "turn/completed" => match params.turn.as_ref().and_then(|t| t.status.as_str()) {
                 Some("failed") => Self::Failed,
                 Some("interrupted") => Self::Interrupted,
                 _ => Self::Completed,
@@ -89,7 +110,7 @@ impl Status {
             "thread/closed" => Self::Disconnected,
             _ => return None,
         };
-        Some((id.to_owned(), state))
+        Some((params.id, state))
     }
 }
 #[cfg(test)]

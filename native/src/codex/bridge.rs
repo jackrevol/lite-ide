@@ -1,4 +1,5 @@
 use super::*;
+use serde::Deserialize;
 use std::{
     net::{Shutdown, TcpListener, TcpStream},
     sync::{Arc, Mutex, mpsc::Sender},
@@ -54,26 +55,84 @@ pub fn config(manifest: &Path, browser: &str) -> Result<Value> {
     }
     Ok(config)
 }
-fn inject(msg: Message, config: &Value) -> Message {
-    if let Message::Text(ref text) = msg
-        && let Ok(mut obj) = serde_json::from_str::<Value>(text)
-        && matches!(
-            obj["method"].as_str(),
-            Some("thread/start" | "thread/resume")
-        )
-        && obj["params"].is_object()
-    {
-        let target = &mut obj["params"]["config"];
-        if !target.is_object() {
-            *target = json!({})
-        }
-        target
-            .as_object_mut()
-            .unwrap()
-            .extend(config.as_object().unwrap().clone());
-        return Message::text(obj.to_string());
+fn binds_thread(request: &Value) -> bool {
+    matches!(
+        request["method"].as_str(),
+        Some("thread/start" | "thread/resume")
+    ) && request["params"].is_object()
+}
+
+fn inject(mut request: Value, config: &Value) -> Message {
+    let target = &mut request["params"]["config"];
+    if !target.is_object() {
+        *target = json!({})
     }
-    msg
+    target
+        .as_object_mut()
+        .unwrap()
+        .extend(config.as_object().unwrap().clone());
+    Message::text(request.to_string())
+}
+
+#[derive(Deserialize)]
+struct BindReply {
+    id: Value,
+    result: BindResult,
+}
+#[derive(Deserialize)]
+struct BindResult {
+    thread: BoundThread,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoundThread {
+    id: String,
+    cwd: PathBuf,
+    parent_thread_id: Option<String>,
+    #[serde(default)]
+    status: Value,
+    turns: Option<Vec<status::Turn>>,
+}
+
+fn binding(text: &str, ids: &Mutex<Vec<Value>>, root: &Path) -> Option<Event> {
+    if !text.contains("\"thread\"") || ids.lock().unwrap().is_empty() {
+        return None;
+    }
+    let reply: BindReply = serde_json::from_str(text).ok()?;
+    {
+        let mut queue = ids.lock().unwrap();
+        let index = queue.iter().position(|id| id == &reply.id)?;
+        queue.remove(index);
+    }
+    let t = reply.result.thread;
+    if t.parent_thread_id.is_some() || !valid_id(&t.id) || t.cwd.canonicalize().ok()? != root {
+        return None;
+    }
+    let turn = t
+        .turns
+        .as_deref()
+        .and_then(|v| v.last())
+        .map_or(&Value::Null, |last| &last.status);
+    Some(Event::Bound(t.id, Status::read(&t.status, turn)))
+}
+
+fn forward_reply<W: Write + Read>(socket: &mut WebSocket<W>, msg: Message) -> Result<()> {
+    // 대형 대화 응답은 서버 프레임으로 직접 기록합니다. 세션마다 가장 큰 응답 크기의
+    // Vec이 송신 큐에 남지 않도록 합니다. send는 매번 송신 큐를 비우고 반환합니다.
+    if let Message::Text(text) = &msg
+        && text.len() >= 128 * 1024
+    {
+        use tungstenite::protocol::frame::{
+            Frame,
+            coding::{Data, OpCode},
+        };
+        let frame = Frame::message(text.clone(), OpCode::Data(Data::Text), true);
+        frame.format(socket.get_mut())?;
+        socket.get_mut().flush()?;
+    } else {
+        socket.send(msg)?;
+    }
+    Ok(())
 }
 
 pub enum Event {
@@ -206,40 +265,15 @@ impl Bridge {
                                     wake.request_repaint();
                                 }
                                 if let Message::Text(text) = &msg
-                                    && text.contains("\"thread\"")
-                                    && let Ok(obj) = serde_json::from_str::<Value>(text)
+                                    && let Some(event) = binding(text, &ids, &root)
                                 {
-                                    let tracked = {
-                                        let mut queue = ids.lock().unwrap();
-                                        if let Some(index) =
-                                            queue.iter().position(|id| id == &obj["id"])
-                                        {
-                                            queue.remove(index);
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    };
-                                    let thread = &obj["result"]["thread"];
-                                    if let (Some(id), Some(cwd)) =
-                                        (thread["id"].as_str(), thread["cwd"].as_str())
-                                        && tracked
-                                        && valid_id(id)
-                                        && Path::new(cwd).canonicalize().ok().as_ref()
-                                            == Some(&root)
-                                        && !thread["parentThreadId"].is_string()
-                                    {
-                                        let _ = send_id.send(Ok(Event::Bound(
-                                            id.into(),
-                                            Status::thread(thread),
-                                        )));
-                                        wake.request_repaint();
-                                    }
+                                    let _ = send_id.send(Ok(event));
+                                    wake.request_repaint();
                                 }
                                 let adjusted = replies
                                     .as_ref()
                                     .and_then(|t| t.lock().unwrap().response(&msg));
-                                output.send(adjusted.unwrap_or(msg))?;
+                                forward_reply(&mut output, adjusted.unwrap_or(msg))?;
                             }
                             Ok(())
                         })();
@@ -247,26 +281,25 @@ impl Bridge {
                         result
                     });
                     let mut output = WebSocket::from_raw_socket(write, Role::Client, None);
-                    while let Ok(msg) = client.read() {
+                    while let Ok(mut msg) = client.read() {
                         if let Message::Text(text) = &msg
                             && let Ok(request) = serde_json::from_str::<Value>(text)
                         {
                             if let Some(t) = &trust {
                                 t.lock().unwrap().track(&request);
                             }
-                            if matches!(
-                                request["method"].as_str(),
-                                Some("thread/start" | "thread/resume")
-                            ) && let Some(id) = request.get("id")
-                            {
-                                let mut queue = requests.lock().unwrap();
-                                if queue.len() >= 32 {
-                                    queue.remove(0);
+                            if binds_thread(&request) {
+                                if let Some(id) = request.get("id") {
+                                    let mut queue = requests.lock().unwrap();
+                                    if queue.len() >= 32 {
+                                        queue.remove(0);
+                                    }
+                                    queue.push(id.clone());
                                 }
-                                queue.push(id.clone());
+                                msg = inject(request, &config);
                             }
                         }
-                        if msg.is_close() || output.send(inject(msg, &config)).is_err() {
+                        if msg.is_close() || output.send(msg).is_err() {
                             break;
                         }
                     }
@@ -293,6 +326,62 @@ impl Bridge {
 mod tests {
     use super::*;
     #[test]
+    fn large_reconnect_preserves_the_entire_message_and_final_status() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let id = "00000000-aaaa-bbbb-cccc-123456789abc";
+        let queue = Mutex::new(vec![json!(17)]);
+        let body = "긴 대화 내용과 줄바꿈\n".repeat(65536);
+        let text = json!({"id":17,"result":{"thread":{
+            "id":id,"cwd":root,"status":{"type":"active"},
+            "turns":[{"status":"completed","items":[{"text":body}]},{"status":"inProgress"}]
+        }}})
+        .to_string();
+        assert!(matches!(binding(&text, &queue, &root),
+            Some(Event::Bound(bound, Status::Running)) if bound == id));
+        assert!(binding(&text, &queue, &root).is_none());
+        let messages = [
+            Message::text("이전"),
+            Message::text(text),
+            Message::text("다음"),
+        ];
+        let mut output =
+            WebSocket::from_raw_socket(std::io::Cursor::new(Vec::new()), Role::Server, None);
+        for msg in &messages {
+            forward_reply(&mut output, msg.clone())?;
+        }
+        let mut bytes = output.into_inner();
+        bytes.set_position(0);
+        let mut input = WebSocket::from_raw_socket(bytes, Role::Client, None);
+        for expected in messages {
+            assert_eq!(input.read()?, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn binding_rejects_wrong_worktree_or_child_and_preserves_waiting() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let id = "00000000-aaaa-bbbb-cccc-123456789abc";
+        let bind = |cwd: &Path, parent: Value| {
+            let text = json!({"id":"resume","result":{"thread":{
+                "id":id,"cwd":cwd,"parentThreadId":parent,
+                "status":{"type":"active","activeFlags":["waitingOnApproval"]}
+            }}})
+            .to_string();
+            binding(&text, &Mutex::new(vec![json!("resume")]), &root)
+        };
+        assert!(bind(&root, json!(id)).is_none());
+        assert!(bind(root.parent().unwrap(), Value::Null).is_none());
+        assert!(matches!(
+            bind(&root, Value::Null),
+            Some(Event::Bound(_, Status::Waiting))
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn browser_uses_the_lazy_entrypoint_only_when_enabled() -> Result<()> {
         let path = Path::new("task.json");
         let key = "mcp_servers.lite_ide_browser";
@@ -317,7 +406,11 @@ mod tests {
         let cfg = json!({"mcp_servers.local":{"enabled":true}});
         for name in ["thread/start", "thread/resume", "turn/start"] {
             let request = json!({"method":name,"params":{"config":{"preserve":true}}});
-            let response = inject(Message::text(request.to_string()), &cfg);
+            let response = if binds_thread(&request) {
+                inject(request, &cfg)
+            } else {
+                Message::text(request.to_string())
+            };
             let obj: Value = serde_json::from_str(response.to_text().unwrap()).unwrap();
             assert_eq!(obj["params"]["config"]["preserve"], true);
             assert_eq!(

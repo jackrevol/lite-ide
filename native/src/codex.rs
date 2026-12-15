@@ -142,14 +142,14 @@ impl Client {
             if !msg.is_text() {
                 continue;
             }
-            let data: Value = serde_json::from_str(msg.to_text()?)?;
+            let mut data: Value = serde_json::from_str(msg.to_text()?)?;
             if data["id"].as_u64() != Some(self.seq) || data.get("method").is_some() {
                 continue;
             }
             if let Some(error) = data["error"]["message"].as_str() {
                 bail!("{error}")
             }
-            return Ok(data["result"].clone());
+            return Ok(data["result"].take());
         }
     }
 }
@@ -531,6 +531,7 @@ fn parse_transcript(thread: &Value) -> Transcript {
             if text.len() > 64000 {
                 text.truncate(text.floor_char_boundary(64000));
                 text.push_str("\n…");
+                text.shrink_to_fit();
             }
             out.lines.push(text)
         }

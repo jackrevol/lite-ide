@@ -289,8 +289,48 @@ pub(super) fn logo(ui: &mut Ui) {
         });
     ui.image((logo.id(), vec2(25., 25.)));
 }
-pub(super) fn repo_tab(ui: &mut Ui, label: &str, count: Option<usize>) -> Response {
-    let active = count.is_some();
+// Draw inside the visible row so neither scrolling nor hover expansion clips its edges.
+pub(super) fn highlight(ui: &Ui, rect: Rect, active: bool, hovered: bool) {
+    if !active && !hovered {
+        return;
+    }
+    let r = rect.intersect(ui.clip_rect()).shrink(0.5);
+    if r.width() < 4. || r.height() < 4. {
+        return;
+    }
+    ui.painter().rect_filled(
+        r,
+        4,
+        if active {
+            ui.visuals().selection.bg_fill
+        } else {
+            selected(ui)
+        },
+    );
+    if hovered {
+        ui.painter().rect_stroke(
+            r,
+            4,
+            ui.visuals().widgets.inactive.bg_stroke,
+            e::StrokeKind::Inside,
+        );
+    }
+    if active {
+        ui.painter().vline(
+            r.left() + 1.5,
+            r.shrink(3.).y_range(),
+            Stroke::new(2_f32, ACCENT),
+        );
+    }
+}
+
+pub(super) fn repo_tab(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    count: Option<usize>,
+    width: f32,
+) -> Response {
     let color = if active {
         ui.visuals().text_color()
     } else {
@@ -302,17 +342,22 @@ pub(super) fn repo_tab(ui: &mut Ui, label: &str, count: Option<usize>) -> Respon
             .layout_no_wrap(n.to_string(), font.clone(), color)
     });
     let extra = count.as_ref().map_or(0., |n| n.size().x + 9.);
-    let width = ui
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 27.), Sense::click());
+    highlight(ui, rect, false, response.hovered() || active);
+    if active {
+        ui.painter().hline(
+            rect.shrink(3.).x_range(),
+            rect.bottom() - 1.,
+            Stroke::new(2_f32, ACCENT),
+        );
+    }
+    let content = ui
         .painter()
         .layout_no_wrap(label.into(), font, color)
         .size()
-        .x;
-    let (rect, response) =
-        ui.allocate_exact_size(vec2((width + extra + 14.).min(165.), 25.), Sense::click());
-    if active || response.hovered() {
-        ui.painter().rect_filled(rect, 5, selected(ui));
-    }
-    let mut body = rect.shrink2(vec2(7., 0.));
+        .x
+        + extra;
+    let mut body = rect.shrink2(vec2(((width - content) / 2.).max(5.), 0.));
     if let Some(n) = count {
         ui.painter().galley(
             body.right_center() - vec2(n.size().x, n.size().y / 2.),
@@ -346,6 +391,7 @@ pub(super) fn tab(
     active: bool,
     status: Option<Status>,
     closable: bool,
+    limit: f32,
 ) -> (Response, Option<Response>) {
     let tint = if active {
         ui.visuals().text_color()
@@ -362,7 +408,8 @@ pub(super) fn tab(
     } else {
         13.
     };
-    let w = (width + 33. + 19. + trailing).clamp(73., 180.);
+    let reserved = trailing + if status.is_some() { 19. } else { 2. };
+    let w = (width + 34. + reserved).clamp(73., limit);
     let (r, response) = ui.allocate_exact_size(vec2(w, 36.), Sense::click());
     let close = closable.then(|| {
         let rect = Rect::from_center_size(r.right_center() - vec2(14., 0.), vec2(18., 18.));
@@ -375,7 +422,7 @@ pub(super) fn tab(
             })
     });
     if response.hovered() || close.as_ref().is_some_and(|c| c.hovered()) {
-        ui.painter().rect_filled(r, 0, selected(ui));
+        highlight(ui, r, false, true);
     } else if active {
         ui.painter().rect_filled(
             r,
@@ -395,7 +442,7 @@ pub(super) fn tab(
     draw(ui, r.left_center() + vec2(19., 0.), glyph, tint);
     let mut body = r;
     body.min.x += 33.;
-    body.max.x -= trailing + 19.;
+    body.max.x -= reserved;
     if let Some(s) = status {
         indicator(ui, r.right_center() - vec2(trailing + 6., 0.), s);
     }
@@ -419,8 +466,8 @@ pub(super) fn tab(
     (response.on_hover_cursor(e::CursorIcon::PointingHand), close)
 }
 pub(super) fn badge(ui: &mut Ui, n: usize) {
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(if n > 99 { 30. } else { 19. }, 18.), Sense::hover());
+    let width = (n.to_string().len() as f32 * 7. + 8.).max(19.);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 18.), Sense::hover());
     ui.painter().rect_filled(rect, 4, selected(ui));
     ui.painter().text(
         rect.center(),

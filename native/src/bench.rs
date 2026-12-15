@@ -84,6 +84,8 @@ impl Benchmark {
         if let Step::Reconnect(i) = self.step {
             if i == 0 {
                 ws.reconnect_fixture(true);
+            } else if i == 2 || i == 5 {
+                click(ui, egui::pos2(ctx.content_rect().right() - 18., 96.));
             }
             return Ok(());
         }
@@ -194,6 +196,18 @@ impl Benchmark {
                     }
                     match i {
                         0 => click(ui, ws.second_file.unwrap()),
+                        2 | 4 | 6 if ws.second_file.is_some() => {
+                            let first = ws.diff_button.context("변경 파일 위치가 없습니다.")?;
+                            let pos = match i {
+                                2 => first,
+                                4 => egui::pos2(18., 92.),
+                                _ => first - egui::vec2(60., 29.),
+                            };
+                            ui.egui_winit
+                                .egui_input_mut()
+                                .events
+                                .push(Event::PointerMoved(pos));
+                        }
                         8 => click(
                             ui,
                             ws.active_close().context("파일 탭 닫기 버튼이 없습니다.")?,
@@ -273,6 +287,13 @@ impl Benchmark {
     pub fn verify(&mut self, ws: &mut Workspace, ui: &EguiGlow, size: [u32; 2]) -> Result<bool> {
         match self.step {
             Step::Reconnect(i) => {
+                if i == 4 {
+                    ensure!(
+                        egui::Popup::is_any_open(&ui.egui_ctx),
+                        "저장소 목록 열기 실패"
+                    );
+                    self.screenshot(ui, size, "repositories")?;
+                }
                 if i < 6 {
                     self.step = Step::Reconnect(i + 1);
                 } else {
@@ -349,8 +370,11 @@ impl Benchmark {
                 return Ok(true);
             }
             Step::Diff(i) => {
-                if i == 8 {
-                    self.screenshot(ui, size, "diff")?;
+                match i {
+                    4 => self.screenshot(ui, size, "file-hover")?,
+                    6 => self.screenshot(ui, size, "project-hover")?,
+                    8 => self.screenshot(ui, size, "diff")?,
+                    _ => {}
                 }
                 ui.egui_ctx.request_repaint();
             }

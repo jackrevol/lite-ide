@@ -314,6 +314,7 @@ impl TreeState {
                 }
                 ui.spacing_mut().item_spacing.x = 0.;
                 let w = (ui.available_width() - if group == 1 { 83. } else { 56. }).max(34.);
+                let limit = (w / entries.len().max(1) as f32).floor().clamp(105., 180.);
                 let mut focus_next = false;
                 ui.allocate_ui_with_layout(
                     vec2(w, 36.),
@@ -332,7 +333,7 @@ impl TreeState {
                                     {
                                         let active = &current == target;
                                         let (item, x) = chrome::tab(
-                                            ui, title, *glyph, active, *status, *closable,
+                                            ui, title, *glyph, active, *status, *closable, limit,
                                         );
                                         let item = item.on_hover_text(match target {
                                             Target::File(path) => {
@@ -400,8 +401,12 @@ impl TreeState {
                                         if active {
                                             let last =
                                                 ui.id().with(("last-tab", &self.tree.root, group));
-                                            let signature =
-                                                e::Id::new((i, title, w.round() as i32));
+                                            let signature = e::Id::new((
+                                                i,
+                                                title,
+                                                entries.len(),
+                                                w.round() as i32,
+                                            ));
                                             if ui.data(|d| d.get_temp::<e::Id>(last))
                                                 != Some(signature)
                                             {

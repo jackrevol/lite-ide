@@ -11,6 +11,9 @@ try {
   execFileSync('git', ['-C', repo, 'init', '-b', 'main'], { windowsHide: true })
   writeFileSync(join(repo, '터미널 테스트.txt'), '한글 입력 확인\n')
   writeFileSync(join(repo, '한글로 된 긴 파일 이름과 닫기 버튼 테스트.txt'), '추가된 내용입니다.\n두 번째 줄입니다.\n')
+  mkdirSync(join(repo, '화면', 'src'), { recursive: true })
+  writeFileSync(join(repo, '화면', 'src', 'index.ts'), 'export {}\n')
+  writeFileSync(join(repo, '화면', 'README.md'), '# 문서\n')
   mkdirSync('artifacts', { recursive: true })
   const binary = process.env.LITE_NATIVE_BINARY || process.argv[2]
   const reply = execFileSync(binary, ['--attachment-mcp', join(repo, 'references.json')], {

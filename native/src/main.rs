@@ -68,9 +68,13 @@ impl Display {
                 .with_title_hidden(true)
                 .with_fullsize_content_view(true)
         };
+        // egui는 깊이 테스트나 스텐실을 사용하지 않습니다. Retina에서도 색상 버퍼만 요청합니다.
+        let template = ConfigTemplateBuilder::new()
+            .with_depth_size(0)
+            .with_stencil_size(0);
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attrs))
-            .build(events, ConfigTemplateBuilder::new(), |mut configs| {
+            .build(events, template, |mut configs| {
                 configs.next().expect("OpenGL 구성이 없습니다.")
             })
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
