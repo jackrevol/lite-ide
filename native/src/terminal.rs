@@ -294,6 +294,11 @@ impl Terminal {
             ..Default::default()
         })?;
         command.cwd(crate::git::cli_path(root)?);
+        // Codex가 비대화형 명령 실행용으로 설정한 값은 새 대화형 PTY에 넘기지 않습니다.
+        if command.get_env("CODEX_CI").is_some_and(|v| v == "1") {
+            command.env_remove("NO_COLOR");
+            command.env_remove("CODEX_CI");
+        }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         let mut reader = pair.master.try_clone_reader()?;
@@ -831,6 +836,33 @@ mod tests {
         ))?;
         wait_for(&mut term, "native-AMD64")?;
         term.input(&Event::Text("exit\r".into()))?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_parent_does_not_disable_interactive_colors() -> Result<()> {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.env("CODEX_CI", "1");
+        cmd.env("NO_COLOR", "1");
+        cmd.env("TERM", "dumb");
+        cmd.args([
+            "-c",
+            r#"
+            if [ -t 1 ] && [ "$TERM" = xterm-256color ] && [ "$COLORTERM" = truecolor ] &&
+               [ -z "$NO_COLOR" ] && [ -z "$CODEX_CI" ]; then
+                printf '\033[32mG\033[38;5;196mR\033[38;2;20;50;200mB\033[0m'
+            fi
+            printf 'done'
+        "#,
+        ]);
+        let mut term = Terminal::open(&std::env::temp_dir(), cmd, egui::Context::default())?;
+        wait_for(&mut term, "done")?;
+        let fg = |col| term.parser.screen().cell(0, col).unwrap().fgcolor();
+        assert_eq!(fg(0), Color::Idx(2));
+        assert_eq!(fg(1), Color::Idx(196));
+        assert_eq!(fg(2), Color::Rgb(20, 50, 200));
+        assert_eq!(fg(3), Color::Default);
         Ok(())
     }
 

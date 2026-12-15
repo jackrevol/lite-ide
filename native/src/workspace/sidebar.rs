@@ -365,21 +365,9 @@ impl Workspace {
                 Action::New => self.begin_creation(),
                 Action::Edit => self.dialog = Some(Dialog::Edit(s.task.clone())),
                 Action::Graph => self.open_page(Page::Graph, ui.ctx()),
-                Action::Remove => match git::registered(&s.tree) {
-                    Ok(false) => self.dialog = Some(Dialog::Forget(s.tree.root.clone())),
-                    Err(e) => self.error = Some(e.to_string()),
-                    Ok(true) => match git::changes(&s.tree.root) {
-                        Ok(changes) => {
-                            self.dialog = Some(Dialog::Remove {
-                                root: s.tree.root.clone(),
-                                branch: s.tree.branch.clone(),
-                                discard: false,
-                                changes: changes.len(),
-                            })
-                        }
-                        Err(e) => self.error = Some(e.to_string()),
-                    },
-                },
+                Action::Remove => {
+                    self.error = self.begin_remove().err().map(|e| e.to_string());
+                }
                 Action::Start => {
                     self.error = self.start_script(ui.ctx()).err().map(|e| e.to_string())
                 }

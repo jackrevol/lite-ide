@@ -7,6 +7,12 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+fn build_label() -> &'static str {
+    option_env!("GITHUB_SHA")
+        .and_then(|sha| sha.get(..8))
+        .unwrap_or("로컬 빌드")
+}
+
 pub(super) fn attachment_ui(ui: &mut Ui, path: &Path, text: &mut String) -> Result<()> {
     place_icon(ui, Icon::Paperclip);
     let mut files = ui
@@ -502,7 +508,11 @@ impl Workspace {
                     self.dirty = true;
                 }
                 ui.horizontal(|ui| {
-                    ui.label(muted(format!("현재 버전 {}", env!("CARGO_PKG_VERSION"))));
+                    ui.label(muted(format!(
+                        "현재 버전 {} · {}",
+                        env!("CARGO_PKG_VERSION"),
+                        build_label()
+                    )));
                     ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
                         self.update_button(ui)
                     });
@@ -562,8 +572,9 @@ impl Workspace {
             }
             _ => {
                 let info = format!(
-                    "Lite IDE {} · {} · {}",
+                    "Lite IDE {} · {} · {} · {}",
                     env!("CARGO_PKG_VERSION"),
+                    build_label(),
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 );

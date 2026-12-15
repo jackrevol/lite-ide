@@ -232,6 +232,21 @@ pub fn registered(tree: &Worktree) -> Result<bool> {
         .any(|t| t.root == tree.root && t.project == tree.project))
 }
 
+pub fn ignored_entries(root: &Path) -> Result<usize> {
+    let paths = git(
+        root,
+        &[
+            "ls-files",
+            "-o",
+            "-i",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )?;
+    Ok(paths.split_terminator('\0').count())
+}
+
 pub fn check_remove(tree: &Worktree, discard: bool) -> Result<()> {
     ensure!(
         tree.root != tree.project && registered(tree)?,
@@ -265,18 +280,7 @@ pub fn check_remove(tree: &Worktree, discard: bool) -> Result<()> {
             "작업 폴더에 커밋하지 않은 변경이 있습니다."
         );
         ensure!(
-            git(
-                &tree.root,
-                &[
-                    "ls-files",
-                    "-o",
-                    "-i",
-                    "--exclude-standard",
-                    "--directory",
-                    "-z"
-                ]
-            )?
-            .is_empty(),
+            ignored_entries(&tree.root)? == 0,
             "무시된 파일이 있어 작업 폴더를 보존했습니다."
         );
     }
