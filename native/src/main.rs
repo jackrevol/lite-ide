@@ -258,6 +258,15 @@ fn main() -> Result<()> {
                 .into(),
         );
     }
+    if path.as_deref() == Some(std::ffi::OsStr::new("--browser-mcp")) {
+        let browser = args
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("브라우저 종류 누락"))?;
+        let dir = args
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("브라우저 출력 경로 누락"))?;
+        return codex::browser::serve(&browser.to_string_lossy(), std::path::Path::new(&dir));
+    }
     let hidden = path.as_deref() == Some(std::ffi::OsStr::new("--benchmark"));
     let (root, benchmark) = if hidden {
         let root = PathBuf::from(

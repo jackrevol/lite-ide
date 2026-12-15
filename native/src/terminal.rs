@@ -271,6 +271,35 @@ fn navigation_key(key: Key, m: egui::Modifiers, application: bool) -> Option<Str
     })
 }
 
+// 일반 화면은 행, Codex 대체 화면은 페이지 단위입니다. 두 번의 반 칸을
+// 합쳐야 작은 휠 입력이 매번 한 칸으로 반올림되지 않습니다.
+#[derive(Default)]
+struct Wheel {
+    remainder: isize,
+    alternate: bool,
+}
+
+impl Wheel {
+    fn steps(&mut self, delta: f32, line_height: f32, alternate: bool) -> isize {
+        if delta == 0. {
+            return 0;
+        }
+        let direction = delta.signum() as isize;
+        if self.alternate != alternate || self.remainder.signum() != direction {
+            self.remainder = 0;
+        }
+        self.alternate = alternate;
+        let units = if alternate {
+            1
+        } else {
+            (delta.abs() / line_height).ceil() as isize
+        };
+        let total = (direction * units).saturating_add(self.remainder);
+        self.remainder = total % 2;
+        total / 2
+    }
+}
+
 pub struct Terminal {
     foreground: Arc<AtomicBool>,
     child: Box<dyn Child + Send + Sync>,
@@ -278,6 +307,7 @@ pub struct Terminal {
     writer: Box<dyn Write + Send>,
     inbox: Receiver<Vec<u8>>,
     parser: Parser<Replies>,
+    wheel: Wheel,
     composition: String,
     pub closed: bool,
     pub packets: u64,
@@ -339,6 +369,7 @@ impl Terminal {
             inbox,
             child,
             parser,
+            wheel: Wheel::default(),
             composition: String::new(),
             closed: false,
             packets: 0,
@@ -609,15 +640,16 @@ impl Terminal {
                 }
             }
             let delta = ui.input(|i| i.raw_scroll_delta.y);
-            if delta != 0. {
+            let steps = self
+                .wheel
+                .steps(delta, cell.y, self.parser.screen().alternate_screen());
+            if steps != 0 {
                 let screen = self.parser.screen_mut();
                 if screen.alternate_screen() {
                     self.writer
-                        .write_all(if delta > 0. { b"\x1b[5~" } else { b"\x1b[6~" })?;
+                        .write_all(if steps > 0 { b"\x1b[5~" } else { b"\x1b[6~" })?;
                 } else {
-                    screen.set_scrollback(screen.scrollback().saturating_add_signed(
-                        (delta.signum() * (delta.abs() / cell.y).ceil()) as isize,
-                    ));
+                    screen.set_scrollback(screen.scrollback().saturating_add_signed(steps));
                 }
             }
         }
@@ -780,6 +812,25 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn wheel_halves_rows_and_alternate_pages_without_losing_small_inputs() {
+        let mut w = Wheel::default();
+        for sign in [1., -1.] {
+            for (delta, alternate, expected) in [(1., false, 1), (45., false, 3), (90., true, 1)] {
+                let mut total = 0;
+                for _ in 0..10 {
+                    total += w.steps(sign * delta, 20., alternate);
+                    assert_eq!(w.steps(0., 20., alternate), 0);
+                }
+                assert_eq!(total, sign as isize * 5 * expected);
+            }
+        }
+        assert_eq!(w.steps(1., 20., true), 0);
+        assert_eq!(w.steps(-1., 20., true), 0);
+        assert_eq!(w.steps(-1., 20., false), 0);
+        assert_eq!(w.steps(-1., 20., false), -1);
     }
 
     #[test]

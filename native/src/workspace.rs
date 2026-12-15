@@ -1291,6 +1291,8 @@ impl Workspace {
         self.tools.exiting
     }
     pub fn draw(&mut self, ctx: &e::Context) {
+        // egui 패널의 가로·세로 휠 이동만 줄입니다. 터미널은 원본 입력을 따로 누적합니다.
+        ctx.input_mut(|input| input.smooth_scroll_delta *= 0.5);
         let light = self.saved.preferences.light;
         let theme = if light {
             e::Theme::Light
@@ -1387,6 +1389,34 @@ impl Workspace {
             self.persist();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn panel_scroll_is_half_speed_and_terminal_input_is_unscaled() {
+    let ctx = e::Context::default();
+    let mut ws = Workspace::new(None);
+    let delta = vec2(-2., 4.);
+    let input = e::RawInput {
+        events: vec![e::Event::MouseWheel {
+            unit: e::MouseWheelUnit::Point,
+            delta,
+            modifiers: e::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let mut checked = false;
+    let _ = ctx.run(input, |ctx| {
+        ws.draw(ctx);
+        if !checked {
+            ctx.input(|i| {
+                assert_eq!(i.raw_scroll_delta, delta);
+                assert_eq!(i.smooth_scroll_delta, delta * 0.5);
+            });
+            checked = true;
+        }
+    });
+    assert!(checked);
 }
 
 #[cfg(all(test, unix))]

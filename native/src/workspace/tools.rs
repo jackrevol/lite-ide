@@ -537,7 +537,7 @@ impl Workspace {
                         self.tools.job = Some(Job::run(ctx, move || bridge::probe(&browser)));
                     }
                 });
-                ui.label(muted("브라우저 도구는 Node.js와 Playwright MCP를 사용합니다. 새 연결부터 적용됩니다."));
+                ui.label(muted("브라우저를 처음 사용할 때 Playwright를 실행합니다. 설정은 새 연결부터 적용됩니다."));
 
                 if ui.button("브라우저 설정 저장").clicked() {
                     self.saved.preferences.browser = p.browser.clone();

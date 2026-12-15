@@ -4,7 +4,7 @@ macOS와 Windows에서 Git Worktree별로 Codex를 실행하는 Rust 데스크�
 
 ## 실행
 
-설치된 앱에는 Git과 로그인한 Codex CLI가 필요합니다. 모델·한도·대화 조회에는 `codex app-server daemon start`와 `codex app-server proxy`를 지원하는 CLI가 필요합니다. 앱 자체는 Electron, 웹뷰, Node.js를 포함하지 않습니다. **브라우저 도구**를 사용하려면 Node.js와 npm, Chrome 또는 Edge가 필요합니다. 로컬 Playwright MCP가 없으면 npx가 고정 버전의 도구를 처음 실행할 때 내려받습니다. 환경 설정에서 브라우저를 끌 수 있습니다.
+설치된 앱에는 Git과 로그인한 Codex CLI가 필요합니다. 모델·한도·대화 조회에는 `codex app-server daemon start`와 `codex app-server proxy`를 지원하는 CLI가 필요합니다. 앱 자체는 Electron, 웹뷰, Node.js를 포함하지 않습니다. **브라우저 도구**를 사용하려면 Node.js와 npm, Chrome 또는 Edge가 필요합니다. 브라우저 도구 목록을 조회할 때는 Node.js를 실행하지 않습니다. 세션에서 처음 브라우저를 사용할 때 Playwright MCP를 실행하고, 브라우저를 닫거나 도구 연결이 끝나면 종료합니다. 로컬 Playwright MCP가 없으면 npx가 고정 버전의 도구를 처음 실행할 때 내려받습니다. 환경 설정에서 브라우저를 끌 수 있습니다.
 
 소스에서 실행할 때는 Rust stable과 플랫폼 빌드 도구를 설치해 주세요. macOS에서는 Xcode Command Line Tools, Windows에서는 Visual Studio C++ 빌드 도구와 Windows SDK를 사용합니다.
 
@@ -64,8 +64,8 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 
 | 대상 | 빌드 명령 | 설치 파일 |
 | --- | --- | --- |
-| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.19.2-win-x64.exe` |
-| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.19.2-mac-arm64.dmg` |
+| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.19.3-win-x64.exe` |
+| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.19.3-mac-arm64.dmg` |
 
 Windows 빌드는 MSVC와 NSIS를 사용합니다. 설치 폴더는 `%LOCALAPPDATA%\Programs\Lite IDE Native`이며 기존 Electron 설치 폴더를 유지합니다. macOS에서 Windows로 교차 빌드하려면 `mingw-w64`, `makensis`, Rust의 `x86_64-pc-windows-gnu` 대상이 필요합니다.
 

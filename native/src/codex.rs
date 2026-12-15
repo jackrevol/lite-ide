@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod browser;
 pub mod quota;
 mod status;
 pub use status::Status;

@@ -7,6 +7,7 @@
 - `src/terminal.rs`는 portable-pty와 vt100으로 터미널을 실행하고 ANSI 출력과 한글 조합을 처리합니다.
 - `src/git.rs`는 Git CLI의 Worktree 및 변경 목록을 읽습니다. 파일 미리보기에서 외부 diff 도구를 실행하지 않습니다.
 - `src/codex.rs`는 로컬 Codex app-server 프록시를 통해 세션과 한도, 모델을 조회합니다. 터미널은 인증된 루프백 연결에서 대화별 첨부 및 브라우저 설정을 적용합니다. 첫 조회 후 한도와 모델을 60초 간격으로, 선택한 작업이 진행 중이거나 입력 대기 중이면 세션을 8초 간격으로 갱신합니다. 연결된 터미널은 Codex의 상태와 턴 이벤트를 받아 작업 목록과 탭에 반영합니다. 작업 폴더별로 부모 대화와 서브에이전트를 각각 최대 100건 조회합니다.
+- `src/codex/browser.rs`는 초기화와 도구 목록 요청을 처리하고, 첫 도구 호출부터 세션별 Playwright를 실행합니다. `playwright-tools.json`은 `@playwright/mcp@0.0.85`의 기본 `tools/list` 응답 중 `result`입니다. 의존성 버전을 바꿀 때 이 파일도 갱신하고 `npm run test:browser`로 실제 도구 목록과 일치하는지 확인합니다.
 - `src/codex/trust.rs`에서 원본 저장소가 이미 신뢰되었고 Git에 등록된 Worktree인지 확인합니다. 해당 터미널의 신뢰 조회에만 적용하며, 명시된 Worktree 설정이나 상위 폴더의 거부 기록을 덮어쓰지 않습니다.
 - `src/terminal/find.rs`는 터미널 버퍼의 셀 너비와 줄바꿈을 반영해 검색 결과 범위를 계산합니다.
 - `src/storage.rs`는 기존 프로젝트 및 설정을 가져오고 네이티브 상태 파일을 임시 파일로 작성한 뒤 교체합니다. 상태 파일을 읽지 못하면 자동 저장을 중단합니다.

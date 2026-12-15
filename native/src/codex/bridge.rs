@@ -39,78 +39,18 @@ impl Write for Duplex {
     }
 }
 
-pub fn browser_config(browser: &str, dir: &Path) -> Result<Value> {
-    anyhow::ensure!(
-        matches!(browser, "chrome" | "msedge"),
-        "브라우저 자동 연결이 꺼져 있습니다."
-    );
-    let mut args = vec![];
-    let mut bins = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .collect::<Vec<_>>();
-    #[cfg(not(windows))]
-    bins.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
-    #[cfg(windows)]
-    if let Some(base) = std::env::var_os("ProgramFiles") {
-        bins.push(PathBuf::from(base).join("nodejs"));
-    }
-    let node = if cfg!(windows) { "node.exe" } else { "node" };
-    let mut command = bins
-        .iter()
-        .map(|dir| dir.join(node))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| node.into());
-    let local = std::env::current_exe()?
-        .ancestors()
-        .filter(|p| p.join("native/Cargo.toml").is_file() && p.join("scripts/native.mjs").is_file())
-        .map(|dir| dir.join("node_modules/@playwright/mcp/cli.js"))
-        .find(|p| p.is_file());
-    if let Some(cli) = local {
-        args.push(crate::git::cli_path(&cli)?.to_owned());
-    } else {
-        let npx = bins
-            .iter()
-            .flat_map(|dir| {
-                [
-                    dir.join("node_modules/npm/bin/npx-cli.js"),
-                    dir.join("../lib/node_modules/npm/bin/npx-cli.js"),
-                ]
-            })
-            .find(|p| p.is_file());
-        if let Some(npx) = npx {
-            args.push(crate::git::cli_path(&npx)?.to_owned());
-        } else {
-            command = if cfg!(windows) {
-                "npx.cmd".into()
-            } else {
-                "npx".into()
-            };
-        }
-        args.extend(["--yes".into(), "@playwright/mcp@0.0.85".into()]);
-    }
-    args.extend(
-        [
-            "--browser",
-            browser,
-            "--headless",
-            "--isolated",
-            "--output-dir",
-            crate::git::cli_path(dir)?,
-        ]
-        .map(String::from),
-    );
-    Ok(
-        json!({"command":command,"args":args,"enabled":true,"startup_timeout_sec":25,"tool_timeout_sec":60}),
-    )
-}
 pub fn config(manifest: &Path, browser: &str) -> Result<Value> {
     let mut config = json!({"mcp_servers.lite_ide_attachments":{
         "command":crate::git::cli_path(&std::env::current_exe()?)?,
         "args":["--attachment-mcp",crate::git::cli_path(manifest)?],"enabled":true
     }});
     if browser != "disabled" {
-        config["mcp_servers.lite_ide_browser"] =
-            browser_config(browser, &manifest.with_extension("browser"))?;
+        super::browser::validate(browser)?;
+        config["mcp_servers.lite_ide_browser"] = json!({
+            "command":crate::git::cli_path(&std::env::current_exe()?)?,
+            "args":["--browser-mcp",browser,crate::git::cli_path(&manifest.with_extension("browser"))?],
+            "enabled":true,"startup_timeout_sec":25,"tool_timeout_sec":60
+        });
     }
     Ok(config)
 }
@@ -353,6 +293,26 @@ impl Bridge {
 mod tests {
     use super::*;
     #[test]
+    fn browser_uses_the_lazy_entrypoint_only_when_enabled() -> Result<()> {
+        let path = Path::new("task.json");
+        let key = "mcp_servers.lite_ide_browser";
+        assert!(config(path, "disabled")?.get(key).is_none());
+        assert!(config(path, "unknown").is_err());
+        for browser in ["chrome", "msedge"] {
+            let cfg = config(path, browser)?;
+            assert_eq!(
+                cfg[key]["command"],
+                cfg["mcp_servers.lite_ide_attachments"]["command"]
+            );
+            assert_eq!(
+                cfg[key]["args"],
+                json!(["--browser-mcp", browser, "task.browser"])
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn attaches_only_to_thread_configuration() {
         let cfg = json!({"mcp_servers.local":{"enabled":true}});
         for name in ["thread/start", "thread/resume", "turn/start"] {
@@ -371,15 +331,7 @@ mod tests {
 pub fn probe(browser: &str) -> Result<String> {
     use std::io::{BufRead, BufReader};
     let dir = tempfile::tempdir()?;
-    let cfg = browser_config(browser, dir.path())?;
-    let mut child = crate::jobs::command(cfg["command"].as_str().unwrap())
-        .args(
-            cfg["args"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(Value::as_str),
-        )
+    let mut child = super::browser::playwright(browser, dir.path())?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
