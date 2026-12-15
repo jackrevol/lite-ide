@@ -223,37 +223,68 @@ pub fn create(project: &Path, branch: &str, base: &str) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
-pub fn remove(tree: &Worktree, discard: bool) -> Result<()> {
+pub fn registered(tree: &Worktree) -> Result<bool> {
+    if !tree.root.try_exists()? || !tree.root.join(".git").try_exists()? {
+        return Ok(false);
+    }
+    Ok(worktrees(&tree.project)?
+        .iter()
+        .any(|t| t.root == tree.root && t.project == tree.project))
+}
+
+pub fn check_remove(tree: &Worktree, discard: bool) -> Result<()> {
     ensure!(
-        tree.root != tree.project
-            && worktrees(&tree.project)?
-                .iter()
-                .any(|t| t.root == tree.root && t.project == tree.project),
+        tree.root != tree.project && registered(tree)?,
         "등록된 추가 Worktree만 정리할 수 있습니다."
     );
+    ensure!(
+        tree.root.canonicalize()? == tree.root && tree.root.join(".git").is_file(),
+        "작업 폴더가 변경되었습니다. 삭제 내용을 다시 확인해 주세요."
+    );
+    ensure!(
+        branch(&tree.root)? == tree.branch,
+        "브랜치가 변경되었습니다. 삭제 내용을 다시 확인해 주세요."
+    );
+    ensure!(
+        !git(&tree.project, &["worktree", "list", "--porcelain", "-z"])?
+            .split("\0\0")
+            .any(|entry| entry.split('\0').any(|s| s.starts_with("locked"))
+                && entry
+                    .split('\0')
+                    .next()
+                    .and_then(|s| s.strip_prefix("worktree "))
+                    .and_then(|s| Path::new(s).canonicalize().ok())
+                    .as_ref()
+                    == Some(&tree.root)),
+        "잠긴 Worktree는 정리할 수 없습니다."
+    );
+
+    if !discard {
+        ensure!(
+            changes(&tree.root)?.is_empty(),
+            "작업 폴더에 커밋하지 않은 변경이 있습니다."
+        );
+        ensure!(
+            git(
+                &tree.root,
+                &[
+                    "ls-files",
+                    "-o",
+                    "-i",
+                    "--exclude-standard",
+                    "--directory",
+                    "-z"
+                ]
+            )?
+            .is_empty(),
+            "무시된 파일이 있어 작업 폴더를 보존했습니다."
+        );
+    }
+    Ok(())
+}
+pub fn remove(tree: &Worktree, discard: bool) -> Result<()> {
+    check_remove(tree, discard)?;
     if discard {
-        let current = worktrees(&tree.project)?;
-        let branch = current
-            .iter()
-            .find(|t| t.root == tree.root)
-            .map(|t| t.branch.as_str());
-        ensure!(
-            branch == Some(&tree.branch),
-            "브랜치가 변경되었습니다. 프로젝트를 다시 열어 주세요."
-        );
-        ensure!(
-            !git(&tree.project, &["worktree", "list", "--porcelain", "-z"])?
-                .split("\0\0")
-                .any(|entry| entry.split('\0').any(|s| s.starts_with("locked"))
-                    && entry
-                        .split('\0')
-                        .next()
-                        .and_then(|s| s.strip_prefix("worktree "))
-                        .and_then(|s| Path::new(s).canonicalize().ok())
-                        .as_ref()
-                        == Some(&tree.root)),
-            "잠긴 Worktree는 정리할 수 없습니다."
-        );
         let head = git(&tree.root, &["rev-parse", "HEAD"])?;
         git(
             &tree.project,
@@ -273,25 +304,6 @@ pub fn remove(tree: &Worktree, discard: bool) -> Result<()> {
         }
         return Ok(());
     }
-    ensure!(
-        changes(&tree.root)?.is_empty(),
-        "작업 폴더에 커밋하지 않은 변경이 있습니다."
-    );
-    ensure!(
-        git(
-            &tree.root,
-            &[
-                "ls-files",
-                "-o",
-                "-i",
-                "--exclude-standard",
-                "--directory",
-                "-z"
-            ]
-        )?
-        .is_empty(),
-        "무시된 파일이 있어 작업 폴더를 보존했습니다."
-    );
     git(
         &tree.project,
         &["worktree", "remove", "--", cli_path(&tree.root)?],
@@ -377,6 +389,13 @@ mod tests {
         let path = create(&main, "task/sample", "HEAD")?;
         let trees = worktrees(&path)?;
         assert_eq!(trees.len(), 2);
+        use crate::codex::trust::WorktreeTrust;
+        assert!(WorktreeTrust::registered(&main).is_none());
+        assert!(WorktreeTrust::registered(&path).is_some());
+        let copy = tmp.path().join("copy");
+        fs::create_dir(&copy)?;
+        fs::copy(path.join(".git"), copy.join(".git"))?;
+        assert!(WorktreeTrust::registered(&copy).is_none());
         assert!(remove(&trees[0], false).is_err());
         fs::write(path.join("draft"), "pending")?;
         assert!(remove(&trees[1], false).is_err());

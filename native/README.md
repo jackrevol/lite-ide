@@ -6,11 +6,15 @@
 - `src/workspace.rs`와 `src/workspace/tasks.rs`에서 Worktree마다 터미널, 변경 파일 검색어, 선택한 저장소와 열린 탭을 관리합니다.
 - `src/terminal.rs`는 portable-pty와 vt100으로 터미널을 실행하고 ANSI 출력과 한글 조합을 처리합니다.
 - `src/git.rs`는 Git CLI의 Worktree 및 변경 목록을 읽습니다. 파일 미리보기에서 외부 diff 도구를 실행하지 않습니다.
-- `src/codex.rs`는 로컬 Codex app-server 프록시를 통해 세션과 한도, 모델을 조회합니다. 터미널은 인증된 루프백 연결에서 대화별 첨부 및 브라우저 설정을 적용합니다. 첫 조회 후 한도와 모델을 60초 간격으로, 선택한 Codex 터미널이 실행 중이면 세션을 8초 간격으로 갱신합니다. 작업 폴더별로 부모 대화와 서브에이전트를 각각 최대 100건 조회합니다.
+- `src/codex.rs`는 로컬 Codex app-server 프록시를 통해 세션과 한도, 모델을 조회합니다. 터미널은 인증된 루프백 연결에서 대화별 첨부 및 브라우저 설정을 적용합니다. 첫 조회 후 한도와 모델을 60초 간격으로, 선택한 작업이 진행 중이거나 입력 대기 중이면 세션을 8초 간격으로 갱신합니다. 연결된 터미널은 Codex의 상태와 턴 이벤트를 받아 작업 목록과 탭에 반영합니다. 작업 폴더별로 부모 대화와 서브에이전트를 각각 최대 100건 조회합니다.
+- `src/codex/trust.rs`에서 원본 저장소가 이미 신뢰되었고 Git에 등록된 Worktree인지 확인합니다. 해당 터미널의 신뢰 조회에만 적용하며, 명시된 Worktree 설정이나 상위 폴더의 거부 기록을 덮어쓰지 않습니다.
+- `src/terminal/find.rs`는 터미널 버퍼의 셀 너비와 줄바꿈을 반영해 검색 결과 범위를 계산합니다.
 - `src/storage.rs`는 기존 프로젝트 및 설정을 가져오고 네이티브 상태 파일을 임시 파일로 작성한 뒤 교체합니다. 상태 파일을 읽지 못하면 자동 저장을 중단합니다.
 - `src/attachments.rs`는 작업별 첨부를 보관하고 `--attachment-mcp`로 해당 목록 안의 파일만 조회합니다. 파일을 반환하기 전에 경로와 SHA-256을 검사합니다.
-- `src/jobs.rs`는 작업 초기화와 프로세스 조회 및 종료를 담당합니다. `src/desktop.rs`는 알림·음원·절전 제어·링크 열기를 처리합니다.
-- `src/usage.rs`는 로컬 사용 기록을 집계하고 `src/update.rs`는 설치 파일 검증 후 운영체제별 설치 도우미를 준비합니다.
+- `src/jobs.rs`는 작업 초기화와 프로세스 조회 및 종료를 담당합니다. `src/desktop.rs`는 알림·음원·절전 제어·링크 열기를 처리합니다. 알림음 5종의 PCM 데이터는 기존 앱에서 생성한 샘플의 SHA-256과 비교합니다.
+- `src/usage.rs`는 변경된 로컬 기록의 사용량만 다시 계산하고 `src/update.rs`는 설치 파일 검증 후 운영체제별 설치 도우미를 준비합니다.
+- `src/workspace/input.rs`는 egui가 방향키와 Tab으로 포커스를 바꾸기 전에 터미널로 키를 전달합니다. 대화상자, 팝업, 텍스트 입력 필드가 열려 있으면 해당 UI에서 처리합니다.
+- `src/workspace/chrome.rs`, `sidebar.rs`, `sessions.rs`에서 제목 표시줄, 프로젝트 목록과 메인·서브·파일 탭을 그립니다.
 
 ## 검증
 
@@ -27,6 +31,7 @@ macOS 비교는 Electron 프로젝트 의존성을 설치한 뒤 저장소 루�
 ```sh
 npm ci
 npm run test:ui
+LITE_NATIVE_COMPACT=1 LITE_NATIVE_LIGHT=1 npm run test:ui
 npm run test:ui -- --compare-native --smoke
 npm run test:ui -- --compare-native
 ```

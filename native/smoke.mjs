@@ -10,6 +10,7 @@ const repo = mkdtempSync(join(tmpdir(), 'lite-native-ui-'))
 try {
   execFileSync('git', ['-C', repo, 'init', '-b', 'main'], { windowsHide: true })
   writeFileSync(join(repo, '터미널 테스트.txt'), '한글 입력 확인\n')
+  writeFileSync(join(repo, '한글로 된 긴 파일 이름과 닫기 버튼 테스트.txt'), '추가된 내용입니다.\n두 번째 줄입니다.\n')
   mkdirSync('artifacts', { recursive: true })
   const binary = process.env.LITE_NATIVE_BINARY || process.argv[2]
   const reply = execFileSync(binary, ['--attachment-mcp', join(repo, 'references.json')], {
@@ -25,7 +26,7 @@ try {
       repo,
       process.execPath,
       resolve('scripts/fixtures/codex-terminal.mjs'),
-      resolve('artifacts/native.png'),
+      resolve(process.env.LITE_NATIVE_COMPACT ? 'artifacts/native-compact.png' : 'artifacts/native.png'),
     ],
     {
       stdio: ['pipe', 'pipe', 'inherit'],
@@ -49,7 +50,7 @@ try {
     assert.equal(code, 0, '숨김 창 테스트 실패 ' + (signal || code))
     assert.ok(packets >= 5, 'PTY 연속 출력을 확인하지 못했습니다.')
     console.log(
-      '한글 입력, 변경 파일 열기, 탭 복귀, 연속 출력과 중단 검증 통과 · ' + packets + '개 패킷',
+      '한글 입력, 질문 응답 키·Tab·Shift+Tab·Esc·숫자·공백·줄바꿈, 설정·새 작업·검색·빠른 이동·변경 패널 단축키, 재연결 화면, 사용량 상세·기간별 내역, 복수 파일 탭 열기와 닫기, 탭 복귀, 연속 출력과 중단 검증 통과 · ' + packets + '개 패킷',
     )
   } finally {
     clearTimeout(timeout)

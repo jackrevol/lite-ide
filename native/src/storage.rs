@@ -61,8 +61,8 @@ impl Default for Preferences {
             volume: 70,
             custom: PathBuf::new(),
             retention: 14,
-            left: 240.,
-            right: 278.,
+            left: 230.,
+            right: 260.,
             hide_changes: false,
             auto_cli: true,
         }

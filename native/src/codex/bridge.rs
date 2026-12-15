@@ -136,8 +136,12 @@ fn inject(msg: Message, config: &Value) -> Message {
     msg
 }
 
+pub enum Event {
+    Bound(String, Status),
+    Changed(String, Status),
+}
 pub struct Bridge {
-    pub events: Receiver<Result<String>>,
+    pub events: Receiver<Result<Event>>,
     stop: Arc<Mutex<Option<TcpStream>>>,
     cancel: Sender<()>,
 }
@@ -242,6 +246,9 @@ impl Bridge {
                         let _ = proxy.wait();
                         anyhow::bail!("서버 연결 실패")
                     };
+                    let trust =
+                        trust::WorktreeTrust::registered(&root).map(|t| Arc::new(Mutex::new(t)));
+                    let replies = trust.clone();
                     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
                     let ids = requests.clone();
                     let reader = thread::spawn(move || -> Result<()> {
@@ -251,6 +258,12 @@ impl Bridge {
                                 let msg = daemon.read()?;
                                 if msg.is_close() {
                                     break;
+                                }
+                                if let Message::Text(text) = &msg
+                                    && let Some((id, state)) = Status::notification(text)
+                                {
+                                    let _ = send_id.send(Ok(Event::Changed(id, state)));
+                                    wake.request_repaint();
                                 }
                                 if let Message::Text(text) = &msg
                                     && text.contains("\"thread\"")
@@ -276,11 +289,17 @@ impl Bridge {
                                             == Some(&root)
                                         && !thread["parentThreadId"].is_string()
                                     {
-                                        let _ = send_id.send(Ok(id.into()));
+                                        let _ = send_id.send(Ok(Event::Bound(
+                                            id.into(),
+                                            Status::thread(thread),
+                                        )));
                                         wake.request_repaint();
                                     }
                                 }
-                                output.send(msg)?;
+                                let adjusted = replies
+                                    .as_ref()
+                                    .and_then(|t| t.lock().unwrap().response(&msg));
+                                output.send(adjusted.unwrap_or(msg))?;
                             }
                             Ok(())
                         })();
@@ -291,17 +310,21 @@ impl Bridge {
                     while let Ok(msg) = client.read() {
                         if let Message::Text(text) = &msg
                             && let Ok(request) = serde_json::from_str::<Value>(text)
-                            && matches!(
+                        {
+                            if let Some(t) = &trust {
+                                t.lock().unwrap().track(&request);
+                            }
+                            if matches!(
                                 request["method"].as_str(),
                                 Some("thread/start" | "thread/resume")
-                            )
-                            && let Some(id) = request.get("id")
-                        {
-                            let mut queue = requests.lock().unwrap();
-                            if queue.len() >= 32 {
-                                queue.remove(0);
+                            ) && let Some(id) = request.get("id")
+                            {
+                                let mut queue = requests.lock().unwrap();
+                                if queue.len() >= 32 {
+                                    queue.remove(0);
+                                }
+                                queue.push(id.clone());
                             }
-                            queue.push(id.clone());
                         }
                         if msg.is_close() || output.send(inject(msg, &config)).is_err() {
                             break;
@@ -426,12 +449,14 @@ fn browser_probe() -> Result<()> {
 fn authenticated_proxy_handles_read_only_rpc() -> Result<()> {
     use tungstenite::client::IntoClientRequest;
     let mut cmd = portable_pty::CommandBuilder::new("codex");
-    let _bridge = Bridge::start(
-        &mut cmd,
-        std::env::current_dir()?,
-        json!({}),
-        egui::Context::default(),
-    )?;
+    let cwd = std::env::current_dir()?;
+    let root = crate::git::worktrees(&cwd)?
+        .into_iter()
+        .filter(|t| cwd.starts_with(&t.root))
+        .max_by_key(|t| t.root.components().count())
+        .unwrap()
+        .root;
+    let _bridge = Bridge::start(&mut cmd, root.clone(), json!({}), egui::Context::default())?;
     let addr = cmd.get_argv()[2].to_string_lossy();
     let mut req = addr.as_ref().into_client_request()?;
     let token = cmd
@@ -462,6 +487,22 @@ fn authenticated_proxy_handles_read_only_rpc() -> Result<()> {
             assert!(data["result"]["data"].is_array());
             break;
         }
+    }
+    let mut replies = Vec::new();
+    for id in ["ordinary-config-read", "tui-project-trust-read-probe"] {
+        socket.send(Message::text(json!({"id":id,"method":"config/read","params":{"cwd":crate::git::cli_path(&root)?,"includeLayers":true}}).to_string()))?;
+        loop {
+            let data: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+            if data["id"] == id {
+                anyhow::ensure!(data["result"]["config"].is_object(), "설정 조회 실패");
+                replies.push(data["result"]["config"]["projects"].clone());
+                break;
+            }
+        }
+    }
+    // 기존 명시적 선택이나 원본 저장소 자체의 조회는 그대로 유지해야 합니다.
+    if replies[0].get(crate::git::cli_path(&root)?).is_some() || !root.join(".git").is_file() {
+        assert!(replies[0] == replies[1]);
     }
     Ok(())
 }

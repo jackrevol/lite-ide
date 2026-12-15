@@ -10,6 +10,7 @@ process.stdout.write(
 let input = '',
   timer
 let pasteBuffer = ''
+let questionKeys
 let images = []
 let files = []
 const prompt = () => process.stdout.write('codex> ')
@@ -63,6 +64,10 @@ function run(command) {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true, stdio: 'ignore' })
     process.stdout.write(`CHILD_PID:${child.pid}\r\n`)
     child.on('exit', () => process.stdout.write(`CHILD_EXIT:${child.pid}\r\n`))
+  } else if (command === '/question-keys') {
+    questionKeys = ''
+    process.stdout.write('\x1b]9;Question: fixture reply?\x07QUESTION_KEYS\r\n')
+    return
   } else if (command === '/question') {
     process.stdout.write('\x1b]9;Question: fixture reply?\x07')
     process.stdout.write('QUESTION_WAITING\r\n')
@@ -131,6 +136,21 @@ function typed(chunk) {
   }
 }
 process.stdin.on('data', (chunk) => {
+  if (questionKeys !== undefined) {
+    questionKeys += chunk
+    const newline = process.platform === 'win32'
+      ? '\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_'
+      : '\x1b[13;2u'
+    const expected = '\x1b[B\x1b[A\x1b[C\x1b[D\t\x1b[Z\x1b2 ' + newline + '\r'
+    if (!expected.startsWith(questionKeys)) {
+      process.stdout.write('ANSWER_ERROR ' + JSON.stringify(questionKeys) + '\r\n')
+    } else if (questionKeys === expected) {
+      process.stdout.write('ANSWER_OK\r\n')
+      questionKeys = undefined
+      prompt()
+    }
+    return
+  }
   let remaining = pasteBuffer + chunk
   pasteBuffer = ''
   while (remaining) {

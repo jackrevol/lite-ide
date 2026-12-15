@@ -8,6 +8,7 @@ use std::sync::{
 };
 
 pub(super) fn attachment_ui(ui: &mut Ui, path: &Path, text: &mut String) -> Result<()> {
+    place_icon(ui, Icon::Paperclip);
     let mut files = ui
         .ctx()
         .input_mut(|i| std::mem::take(&mut i.raw.dropped_files))
@@ -51,7 +52,7 @@ pub(super) fn attachment_ui(ui: &mut Ui, path: &Path, text: &mut String) -> Resu
             }
         }
     }
-    ui.menu_button("첨부 목록", |ui| {
+    e::Popup::menu(&icon(ui, Icon::History, "첨부 목록")).show(|ui| {
         let cache = key.with("history");
         let entries = ui.data(|d| d.get_temp::<Arc<Vec<(String, String)>>>(cache));
         let entries = if ui.is_sizing_pass() || entries.is_none() {
@@ -85,7 +86,7 @@ pub(super) fn attachment_ui(ui: &mut Ui, path: &Path, text: &mut String) -> Resu
         let shortcut = i.events.iter().any(|event| matches!(event,e::Event::Key{key:e::Key::V,pressed:true,modifiers,..} if modifiers.command));
         shortcut && !i.events.iter().any(|event| matches!(event,e::Event::Paste(_)))
     });
-    if ui.button("클립보드 이미지").clicked() {
+    if icon(ui, Icon::Copy, "클립보드 이미지").clicked() {
         text.push_str(&attachments::clipboard(path)?);
     } else if paste && let Ok(code) = attachments::clipboard(path) {
         text.push_str(&code);
@@ -103,8 +104,7 @@ pub(super) struct Panel {
     pub ignored: Ignored,
     pub log: bool,
     pub processes: bool,
-    pub search: Option<String>,
-    pub history: Vec<String>,
+    pub search: Option<crate::terminal::Search>,
     pub list: Vec<Process>,
     pub inspection: Option<Job<Vec<Process>>>,
     pub inspected: Option<Instant>,
@@ -114,14 +114,21 @@ pub(super) struct Panel {
 pub(super) enum Page {
     #[default]
     None,
+    Project,
     Jump,
     Settings,
-    Clone,
     Graph,
     Usage,
 }
 #[derive(Default)]
 pub(super) struct Tools {
+    pub history: Option<crate::usage::History>,
+    pub history_error: bool,
+    pub period: usize,
+    monthly_job: Option<Job<crate::usage::History>>,
+    next_history: Option<Instant>,
+    pub settings_tab: usize,
+    pub project_form: Option<(PathBuf, Task)>,
     pub branches: Vec<String>,
     checked: Option<Instant>,
     auto_checked: bool,
@@ -144,6 +151,15 @@ pub(super) struct Tools {
     pub diagram: graph::Diagram,
 }
 impl Tools {
+    pub(super) fn refresh_history(&mut self, ctx: &e::Context) {
+        if self.monthly_job.is_none() {
+            self.next_history = Some(Instant::now() + Duration::from_secs(60));
+            self.monthly_job = Some(Job::run(ctx, crate::usage::history));
+        }
+    }
+    pub fn has_update(&self) -> bool {
+        self.newer.is_some() || self.installer.is_some()
+    }
     pub fn open(&self) -> bool {
         self.page != Page::None
     }
@@ -216,8 +232,29 @@ impl Workspace {
         true
     }
     pub(super) fn poll_tools(&mut self, ctx: &e::Context) {
-        if self.monitor.enabled {
+        if self.monitor.enabled && self.directory.is_some() {
             self.poll_update(ctx);
+            if self
+                .tools
+                .next_history
+                .is_none_or(|when| when <= Instant::now())
+            {
+                self.tools.refresh_history(ctx);
+            }
+            if self.tools.monthly_job.is_none()
+                && let Some(when) = self.tools.next_history
+            {
+                ctx.request_repaint_after(when.saturating_duration_since(Instant::now()));
+            }
+            if let Some(job) = &self.tools.monthly_job
+                && let Some(result) = job.poll()
+            {
+                self.tools.monthly_job = None;
+                self.tools.history_error = result.is_err();
+                if let Ok(data) = result {
+                    self.tools.history = Some(data);
+                }
+            }
         }
         let selected = self.index;
         for i in 0..self.trees.len() {
@@ -260,11 +297,17 @@ impl Workspace {
                 if let Some(job) = &s.verify {
                     let Some(result) = job.poll() else { continue };
                     s.verify = None;
-                    s.validated = result.unwrap_or(false);
-                    if !s.validated {
-                        s.reopen = false;
-                        self.dirty = true;
-                        continue;
+                    match result {
+                        Ok(true) => s.validated = true,
+                        error => {
+                            s.resume_error = Some(match error {
+                                Err(e) => format!("기존 대화 확인 실패 · {e}"),
+                                _ => "이 작업 폴더의 기존 Codex 대화를 찾지 못했습니다.".into(),
+                            });
+                            s.reopen = false;
+                            self.dirty = true;
+                            continue;
+                        }
                     }
                 } else {
                     let path = s.tree.root.clone();
@@ -281,7 +324,11 @@ impl Workspace {
             s.reopen = false;
             self.index = i;
             if let Err(e) = self.launch(Kind::Codex, reopen, &text, &images, ctx) {
-                self.error = Some(e.to_string());
+                if reopen {
+                    self.trees[i].resume_error = Some(e.to_string());
+                } else {
+                    self.error = Some(e.to_string());
+                }
                 if !text.is_empty() {
                     self.trees[i].task.draft = text;
                     self.dirty = true;
@@ -318,55 +365,34 @@ impl Workspace {
             }
             self.tools.graph = None;
         }
-        if !self.monitor.enabled || self.dialog.is_some() {
-            return;
-        }
-        if ctx.input_mut(|i| i.consume_key(e::Modifiers::COMMAND, e::Key::K)) {
-            self.tools.page = Page::Jump;
-            self.tools.query.clear();
-        }
-        if !self.tools.open()
-            && !self.trees.is_empty()
-            && ctx.input_mut(|i| i.consume_key(e::Modifiers::COMMAND, e::Key::N))
-        {
-            self.begin_creation();
-        }
     }
-    pub(super) fn tool_buttons(&mut self, ui: &mut Ui) {
-        if !self.monitor.enabled {
-            return;
-        }
-        if self.tools.newer.is_some() || self.tools.installer.is_some() {
-            self.update_button(ui);
-        }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("빠른 이동").clicked() {
-                self.tools.page = Page::Jump;
-                self.tools.query.clear();
-            }
-            if ui.button("환경 설정").clicked() {
+    pub(super) fn open_page(&mut self, page: Page, ctx: &e::Context) {
+        self.tools.message.clear();
+        self.tools.page = page;
+        match page {
+            Page::Settings => {
                 self.tools.prefs = self.saved.preferences.clone();
-                self.tools.page = Page::Settings;
-                self.tools.message.clear();
+                self.tools.settings_tab = 0;
+                self.tools.project_form = self
+                    .trees
+                    .get(self.index)
+                    .and_then(|s| self.trees.iter().find(|t| t.tree.root == s.tree.project))
+                    .map(|t| (t.tree.root.clone(), t.task.clone()));
             }
-            if ui.button("복제").clicked() {
-                self.tools.page = Page::Clone;
-                self.tools.message.clear();
-                if self.tools.parent.as_os_str().is_empty() {
-                    self.tools.parent = std::env::home_dir().unwrap_or_default().join("Projects");
+            Page::Jump => self.tools.query.clear(),
+            Page::Graph => self.graph(ctx, false),
+            Page::Usage => {
+                self.tools.period = 0;
+                if self.directory.is_some() {
+                    self.tools.refresh_history(ctx);
                 }
             }
-            if !self.trees.is_empty() && ui.button("Git 트리").clicked() {
-                self.tools.message.clear();
-                self.tools.page = Page::Graph;
-                self.graph(ui.ctx(), false);
+            Page::Project if self.tools.parent.as_os_str().is_empty() => {
+                self.tools.parent = std::env::home_dir().unwrap_or_default().join("Projects")
             }
-            if ui.button("사용 내역").clicked() {
-                self.tools.page = Page::Usage;
-                self.tools.message.clear();
-                self.tools.job = Some(Job::run(ui.ctx(), crate::usage::history));
-            }
-        });
+            _ => {}
+        }
+        ctx.request_repaint();
     }
     fn graph(&mut self, ctx: &e::Context, fetch: bool) {
         let root = self.trees[self.index].tree.project.clone();
@@ -377,37 +403,229 @@ impl Workspace {
             return;
         }
         let mut close = false;
-        let modal = e::Modal::new("tools".into()).show(ctx, |ui| self.tools_dialog(ui, &mut close));
+        let modal = e::Modal::new("tools".into())
+            .frame(Frame::window(&ctx.style()))
+            .show(ctx, |ui| self.tools_dialog(ui, &mut close));
         if close || modal.should_close() {
             self.tools.page = Page::None;
             ctx.request_repaint();
         }
     }
+    fn settings_content(&mut self, ui: &mut Ui, tab: usize, save: &mut bool) {
+        let ctx = &ui.ctx().clone();
+        ui.set_width(ui.available_width());
+        let p = &mut self.tools.prefs;
+        match tab {
+            0 => {
+                ui.label(Text::new("화면").strong());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(muted("테마"));
+                    e::ComboBox::from_id_salt("theme")
+                        .selected_text(if p.light { "라이트" } else { "다크" })
+                        .show_ui(ui, |ui| {
+                            for (light, label) in [(false, "다크"), (true, "라이트")] {
+                                if ui.selectable_value(&mut p.light, light, label).clicked() {
+                                    self.saved.preferences.light = light;
+                                    self.dirty = true;
+                                }
+                            }
+                        });
+                    ui.label(muted("자동 정리 기간 (일)"));
+                    ui.add(e::DragValue::new(&mut p.retention).range(0..=3650));
+                    if ui.button("정리 기간 저장").clicked() {
+                        self.saved.preferences.retention = p.retention;
+                        self.dirty = true;
+                        self.tools.message = "정리 기간을 저장했습니다.".into();
+                    }
+                });
+                ui.label(muted(
+                    "종료 후 설정한 기간이 지나면 세션 탭을 숨깁니다. 0일은 자동 정리를 끕니다.",
+                ));
+                ui.separator();
+                ui.label(Text::new("Codex 응답 대기 알림").strong());
+                ui.label(muted("Codex가 질문·승인·계획 확인을 기다리면 알려드립니다. 운영체제의 알림 설정이 적용됩니다."));
+                ui.columns(2, |cols| {
+                    cols[0].checkbox(&mut p.enabled, "데스크톱 알림 사용");
+                    cols[1].checkbox(&mut p.sound_enabled, "알림 소리 사용");
+                    cols[0].label(muted("알림음"));
+                    cols[1].label(muted(format!("알림음 볼륨 · {}%", p.volume)));
+                    let sounds = [
+                        ("chime", "차임"),
+                        ("bell", "벨"),
+                        ("glass", "유리"),
+                        ("pulse", "펄스"),
+                        ("gentle", "잔잔한 알림"),
+                        ("custom", "사용자 음원"),
+                    ];
+                    e::ComboBox::from_id_salt("sounds")
+                        .width(cols[0].available_width())
+                        .selected_text(
+                            sounds
+                                .iter()
+                                .find(|(id, _)| *id == p.sound)
+                                .map_or("차임", |v| v.1),
+                        )
+                        .show_ui(&mut cols[0], |ui| {
+                            for (id, label) in sounds {
+                                if id != "custom" || !p.custom.as_os_str().is_empty() {
+                                    ui.selectable_value(&mut p.sound, id.into(), label);
+                                }
+                            }
+                        });
+                    cols[1].spacing_mut().slider_width = cols[1].available_width() - 8.;
+                    cols[1].add(e::Slider::new(&mut p.volume, 0..=100).show_value(false));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(muted("WAV, MP3, OGG · 최대 10MB"));
+                    ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                        *save = chrome::primary(ui, "알림 설정 저장").clicked();
+                        if ui.button("미리듣기").clicked() {
+                            crate::desktop::sound(p);
+                        }
+                        if ui.button("음원 파일 선택").clicked()
+                            && let Some(file) = rfd::FileDialog::new()
+                                .add_filter("음원", &["wav", "mp3", "ogg"])
+                                .pick_file()
+                        {
+                            p.custom = file;
+                            p.sound = "custom".into();
+                        }
+                    });
+                });
+                ui.separator();
+                ui.label(Text::new("앱 업데이트").strong());
+                if ui
+                    .checkbox(&mut p.auto_cli, "Codex CLI 자동 업데이트")
+                    .changed()
+                {
+                    self.saved.preferences.auto_cli = p.auto_cli;
+                    self.dirty = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(muted(format!("현재 버전 {}", env!("CARGO_PKG_VERSION"))));
+                    ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                        self.update_button(ui)
+                    });
+                });
+            }
+            1 => {
+                ui.label(Text::new("Codex 브라우저").strong());
+                ui.horizontal(|ui| {
+                    ui.label("브라우저");
+                    for (value, label) in [
+                        ("chrome", "Chrome"),
+                        ("msedge", "Edge"),
+                        ("disabled", "사용 안 함"),
+                    ] {
+                        ui.selectable_value(&mut p.browser, value.to_string(), label);
+                    }
+                    if ui
+                        .add_enabled(p.browser != "disabled", e::Button::new("연결 확인"))
+                        .clicked()
+                    {
+                        let browser = p.browser.clone();
+                        self.tools.job = Some(Job::run(ctx, move || bridge::probe(&browser)));
+                    }
+                });
+                ui.label(muted("브라우저 도구는 Node.js와 Playwright MCP를 사용합니다. 새 연결부터 적용됩니다."));
+
+                if ui.button("브라우저 설정 저장").clicked() {
+                    self.saved.preferences.browser = p.browser.clone();
+                    self.dirty = true;
+                    self.tools.message = "브라우저 설정을 저장했습니다.".into();
+                }
+            }
+            2 => {
+                ui.label(Text::new("새 작업 기본값").strong());
+                if let Some((project, form)) = &mut self.tools.project_form {
+                    e::ComboBox::from_id_salt("settings-project")
+                        .selected_text(file_name(project))
+                        .show_ui(ui, |ui| {
+                            for t in self.trees.iter().filter(|t| t.tree.root == t.tree.project) {
+                                if ui
+                                    .selectable_label(
+                                        *project == t.tree.root,
+                                        file_name(&t.tree.root),
+                                    )
+                                    .clicked()
+                                {
+                                    *project = t.tree.root.clone();
+                                    *form = t.task.clone();
+                                }
+                            }
+                        });
+                    tasks::model_options(ui, form, &self.monitor.report);
+                    tasks::advanced(ui, form, &self.monitor.report, true);
+                } else {
+                    ui.label("먼저 프로젝트를 열어 주세요.");
+                }
+            }
+            _ => {
+                let info = format!(
+                    "Lite IDE {} · {} · {}",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                );
+                ui.horizontal(|ui| {
+                    ui.label(&info);
+                    if ui.button("정보 복사").clicked() {
+                        ctx.copy_text(info);
+                    }
+                });
+
+                ui.label(muted("Rust · egui"));
+                if ui.button("GitHub 저장소 열기").clicked()
+                    && let Err(err) = crate::desktop::open(
+                        Path::new("."),
+                        "https://github.com/jackrevol/lite-ide",
+                        false,
+                    )
+                {
+                    self.tools.message = err.to_string();
+                }
+            }
+        }
+    }
     fn tools_dialog(&mut self, ui: &mut Ui, close: &mut bool) {
         let ctx = &ui.ctx().clone();
-        ui.set_width((ctx.content_rect().width() - 80.).min(780.));
+        let width = match self.tools.page {
+            Page::Graph => 1100.,
+            Page::Project => 488.,
+            Page::Usage => 458.,
+            Page::Settings => 648.,
+            _ => 620.,
+        };
+        ui.set_width((ctx.content_rect().width() - 86.).min(width));
+        if self.tools.page == Page::Settings {
+            ui.set_max_height((ctx.content_rect().height() - 85.).min(620.));
+        }
         ui.horizontal(|ui| {
             ui.heading(match self.tools.page {
-                Page::Settings => "환경 설정",
+                Page::Project => "프로젝트 추가",
+                Page::Settings => "설정",
                 Page::Jump => "빠른 이동",
-                Page::Clone => "Git 저장소 복제",
                 Page::Graph => "브랜치와 Worktree",
-                Page::Usage => "API 환산 사용 내역",
+                Page::Usage => "Codex 사용 가치",
                 Page::None => "",
             });
-            *close = ui.button("닫기").clicked();
             if self.tools.job.is_some()
                 || self.tools.graph.is_some()
                 || self.tools.cloning.is_some()
             {
                 ui.spinner();
             }
+            ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                *close = ui.add(e::Button::new("닫기").frame(false)).clicked();
+            });
         });
         ui.separator();
         match self.tools.page {
             Page::Jump => {
                 let search = ui.add(
                     e::TextEdit::singleline(&mut self.tools.query)
+                        .desired_width(f32::INFINITY)
+                        .margin(e::Margin::same(8))
                         .hint_text("프로젝트 · 작업 · 브랜치 검색"),
                 );
                 search.request_focus();
@@ -431,13 +649,21 @@ impl Workspace {
                     }
                 });
                 if let Some(i) = index {
-                    self.error = self.select(i).err().map(|e| e.to_string());
+                    self.error = self.select_task(i, ctx).err().map(|e| e.to_string());
                     *close = true;
                 }
             }
-            Page::Clone => {
-                ui.label("HTTPS 또는 SSH 주소");
-                if ui.text_edit_singleline(&mut self.tools.url).changed() {
+            Page::Project => {
+                ui.label(muted("저장소를 복제하여 프로젝트로 엽니다."));
+                ui.label("저장소 URL");
+                if ui
+                    .add(
+                        e::TextEdit::singleline(&mut self.tools.url)
+                            .hint_text("https://github.com/owner/repository.git")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
                     self.tools.name = self
                         .tools
                         .url
@@ -448,22 +674,50 @@ impl Workspace {
                         .trim_end_matches(".git")
                         .into();
                 }
-                ui.horizontal(|ui| {
-                    ui.label("폴더 이름");
-                    ui.text_edit_singleline(&mut self.tools.name);
-                });
+                ui.label("프로젝트 폴더 이름");
+                ui.add(e::TextEdit::singleline(&mut self.tools.name).desired_width(f32::INFINITY));
+                ui.label("저장 위치");
                 if ui.button(self.tools.parent.display().to_string()).clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_folder()
                 {
                     self.tools.parent = p;
                 }
-                if ui
-                    .add_enabled(
-                        self.tools.cloning.is_none(),
-                        e::Button::new("복제하고 열기"),
-                    )
-                    .clicked()
-                {
+                ui.label(muted(
+                    "HTTPS · SSH 지원. 비공개 저장소는 설정된 Git 인증을 사용합니다.",
+                ));
+                let mut clone = false;
+                chrome::actions(ui, |ui| {
+                    let ready = self.tools.cloning.is_none()
+                        && !self.tools.name.trim().is_empty()
+                        && !self.tools.url.trim().is_empty()
+                        && !self.tools.parent.as_os_str().is_empty();
+                    clone = ui
+                        .add_enabled(ready, e::Button::new("복제하고 열기"))
+                        .clicked();
+                    if ui.button("취소").clicked() {
+                        *close = true;
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(muted("이미 컴퓨터에 있는 프로젝트"));
+                    ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                self.tools.cloning.is_none(),
+                                e::Button::new("로컬 폴더 열기"),
+                            )
+                            .clicked()
+                            && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                        {
+                            match self.open(&dir) {
+                                Ok(()) => *close = true,
+                                Err(err) => self.tools.message = err.to_string(),
+                            }
+                        }
+                    });
+                });
+                if clone {
                     let (parent, url, name) = (
                         self.tools.parent.clone(),
                         self.tools.url.clone(),
@@ -486,72 +740,71 @@ impl Workspace {
                 self.tools.diagram.draw(ui);
             }
             Page::Settings => {
-                let p = &mut self.tools.prefs;
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut p.light, "라이트 테마");
-                    ui.checkbox(&mut p.hide_changes, "변경 패널 숨기기");
-                    ui.checkbox(&mut p.auto_cli, "Codex CLI 자동 업데이트");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("완료 세션 보관 일수");
-                    ui.add(e::DragValue::new(&mut p.retention).range(0..=3650));
-                    ui.label("0은 계속 표시");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("브라우저");
-                    for (value, label) in [
-                        ("chrome", "Chrome"),
-                        ("msedge", "Edge"),
-                        ("disabled", "사용 안 함"),
-                    ] {
-                        ui.selectable_value(&mut p.browser, value.to_string(), label);
-                    }
-                    if ui.button("연결 확인").clicked() {
-                        let browser = p.browser.clone();
-                        self.tools.job = Some(Job::run(ctx, move || bridge::probe(&browser)));
-                    }
-                });
-                ui.label(muted("브라우저 도구는 Node.js와 Playwright MCP를 사용합니다. 새 연결부터 적용됩니다."));
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut p.enabled, "응답 대기 알림");
-                    ui.checkbox(&mut p.sound_enabled, "알림음");
-                    ui.add(e::Slider::new(&mut p.volume, 0..=100).text("음량"));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    for (id, label) in [
-                        ("chime", "차임"),
-                        ("bell", "벨"),
-                        ("glass", "유리"),
-                        ("pulse", "펄스"),
-                        ("gentle", "잔잔한 알림"),
-                    ] {
-                        ui.selectable_value(&mut p.sound, id.into(), label);
-                    }
-                    if ui.button("사용자 음원").clicked()
-                        && let Some(file) = rfd::FileDialog::new()
-                            .add_filter("음원", &["wav", "mp3", "ogg"])
-                            .pick_file()
+                    for (i, label) in ["일반", "브라우저", "프로젝트", "프로그램 정보"]
+                        .iter()
+                        .enumerate()
                     {
-                        p.custom = file;
-                        p.sound = "custom".into();
-                    }
-                    if ui.button("미리 듣기").clicked() {
-                        crate::desktop::sound(p);
+                        let current = self.tools.settings_tab == i;
+                        let response = ui.add(
+                            e::Button::new(Text::new(*label).color(if current {
+                                ui.visuals().strong_text_color()
+                            } else {
+                                MUTED
+                            }))
+                            .frame(false),
+                        );
+                        if response.clicked() {
+                            self.tools.settings_tab = i;
+                            self.tools.message.clear();
+                        }
+                        if current {
+                            ui.painter().hline(
+                                response.rect.x_range(),
+                                response.rect.bottom() + 2.,
+                                (2., ui.visuals().strong_text_color()),
+                            );
+                        }
                     }
                 });
-                let info = format!(
-                    "Lite IDE {} · {} · {}",
-                    env!("CARGO_PKG_VERSION"),
-                    std::env::consts::OS,
-                    std::env::consts::ARCH
-                );
-                ui.horizontal(|ui| {
-                    ui.label(&info);
-                    if ui.button("정보 복사").clicked() {
-                        ctx.copy_text(info);
+                ui.separator();
+                let tab = self.tools.settings_tab;
+                let mut save = false;
+                let mut save_project = false;
+                e::ScrollArea::vertical()
+                    .id_salt(("settings-content", tab))
+                    .max_height((ctx.content_rect().height() - 205.).min(510.))
+                    .show(ui, |ui| {
+                        self.settings_content(ui, tab, &mut save);
+                    });
+                if tab == 2 && self.tools.project_form.is_some() {
+                    ui.separator();
+                    chrome::actions(ui, |ui| {
+                        save_project = chrome::primary(ui, "프로젝트 기본값 저장").clicked();
+                    });
+                }
+                if save_project
+                    && let Some((project, form)) = &self.tools.project_form
+                    && let Some(tree) = self.trees.iter_mut().find(|s| s.tree.root == *project)
+                {
+                    if !form.startup.is_empty()
+                        && let Err(err) = jobs::validate(&form.startup)
+                    {
+                        self.tools.message = err.to_string();
+                    } else {
+                        let t = &mut tree.task;
+                        t.base = form.base.clone();
+                        t.model = form.model.clone();
+                        t.effort = form.effort.clone();
+                        t.startup = form.startup.clone();
+                        t.manual = form.manual;
+                        t.agent = form.agent.clone();
+                        self.dirty = true;
+                        self.tools.message = "프로젝트 기본값을 저장했습니다.".into();
                     }
-                });
-                if ui.button("저장").clicked() {
+                }
+                if save {
+                    let p = &mut self.tools.prefs;
                     if p.sound == "custom"
                         && let Some(dir) = &self.directory
                     {
@@ -563,16 +816,24 @@ impl Workspace {
                             }
                         }
                     }
-                    self.saved.preferences = p.clone();
+                    let prefs = &mut self.saved.preferences;
+                    prefs.sound = p.sound.clone();
+                    prefs.custom = p.custom.clone();
+                    prefs.enabled = p.enabled;
+                    prefs.sound_enabled = p.sound_enabled;
+                    prefs.volume = p.volume;
                     self.dirty = true;
-                    *close = true;
+                    self.tools.message = "알림 설정을 저장했습니다.".into();
                 }
-                self.update_button(ui);
             }
-            Page::None | Page::Usage => {}
+            Page::Usage => quota::history_view(ui, &mut self.tools),
+            Page::None => {}
         }
         if !self.tools.message.is_empty()
-            && matches!(self.tools.page, Page::Settings | Page::Clone | Page::Usage)
+            && matches!(
+                self.tools.page,
+                Page::Settings | Page::Project | Page::Usage
+            )
         {
             e::ScrollArea::vertical()
                 .max_height(ctx.content_rect().height() * 0.45)
@@ -582,81 +843,133 @@ impl Workspace {
 }
 
 impl TreeState {
-    pub(super) fn terminal_tools(&mut self, kind: Kind, ui: &mut Ui) -> Result<()> {
-        let t = self.terminals.get_mut(&kind).unwrap();
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("출력 검색").clicked()
-                || ui
-                    .ctx()
-                    .input_mut(|i| i.consume_key(e::Modifiers::COMMAND, e::Key::F))
-            {
-                self.panel.search = Some(String::new());
-                self.panel.history = t.history();
-                ui.memory_mut(|m| m.request_focus(ui.id().with("term-search")));
+    pub(super) fn terminal_search(&mut self, kind: Kind, ui: &mut Ui) {
+        let Some(find) = self.panel.search.as_mut() else {
+            return;
+        };
+        let Some(term) = self.terminals.get_mut(&kind) else {
+            return;
+        };
+        let close = bar(ui, 38., |ui| {
+            chrome::compact(ui);
+            ui.add_space(10.);
+            let input = ui.add(
+                e::TextEdit::singleline(&mut find.query)
+                    .id(ui.id().with("term-search"))
+                    .desired_width((ui.available_width() - 174.).max(40.))
+                    .hint_text("터미널에서 찾기"),
+            );
+            if !find.focused {
+                input.request_focus();
+                find.focused = true;
             }
-            ui.toggle_value(&mut self.panel.processes, "프로세스");
-            if !self.task.startup.is_empty()
-                && self.startup.is_some()
-                && ui.button("초기화 로그").clicked()
-            {
-                self.panel.log = true;
+            let (count, _) = ui.allocate_exact_size(vec2(63., 24.), e::Sense::hover());
+            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(e::Key::Enter));
+            let prev = icon(ui, Icon::Up, "이전 결과 (Shift+Enter)").clicked()
+                || enter && ui.input(|i| i.modifiers.shift);
+            let next = icon(ui, Icon::Down, "다음 결과 (Enter)").clicked() || enter;
+            let direction = if prev {
+                -1
+            } else if next {
+                1
+            } else {
+                0
+            };
+            if direction != 0 {
+                input.request_focus();
+            }
+            term.search(find, input.changed(), direction);
+            let label = if find.query.is_empty() {
+                "검색어 입력".to_owned()
+            } else {
+                format!("{} / {}", find.current, find.count)
+            };
+            ui.painter().text(
+                count.center(),
+                e::Align2::CENTER_CENTER,
+                label,
+                e::FontId::monospace(10.),
+                ui.visuals().weak_text_color(),
+            );
+            icon(ui, Icon::Close, "검색 닫기 (Esc)").clicked()
+                || ui.input(|i| i.key_pressed(e::Key::Escape))
+        });
+        if close {
+            term.clear_search();
+            self.panel.search = None;
+            ui.memory_mut(|m| m.stop_text_input());
+            ui.ctx().request_repaint();
+        }
+    }
+    pub(super) fn terminal_footer(
+        &mut self,
+        kind: Kind,
+        ui: &mut Ui,
+        path: Option<&Path>,
+        dialog: &mut Option<Dialog>,
+        dirty: &mut bool,
+    ) -> Result<()> {
+        let t = self.terminals.get_mut(&kind).unwrap();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), ui.cursor().top(), chrome::rule(ui));
+        bar(ui, 30., |ui| -> Result<()> {
+            ui.add_space(10.);
+            if let Some(path) = path {
+                let mut text = String::new();
+                attachment_ui(ui, path, &mut text)?;
+                if !text.is_empty() {
+                    t.input(&e::Event::Paste(text))?;
+                }
+            }
+            if !self.task.draft.is_empty() && ui.button("입력 가져오기").clicked() {
+                t.input(&e::Event::Paste(self.task.draft.clone()))?;
+                self.task.draft.clear();
+                *dirty = true;
+            }
+            ui.with_layout(
+                e::Layout::right_to_left(e::Align::Center),
+                |ui| -> Result<()> {
+                    ui.add_space(9.);
+                    if icon(ui, Icon::Stop, "터미널 종료").clicked() {
+                        *dialog = Some(Dialog::Stop(kind));
+                    }
+                    if icon(ui, Icon::Copy, "화면 복사").clicked() {
+                        ui.ctx().copy_text(t.text());
+                    }
+                    if icon(ui, Icon::Folder, "파일 경로 삽입").clicked()
+                        && let Some(paths) = rfd::FileDialog::new().pick_files()
+                    {
+                        let paths = paths
+                            .iter()
+                            .map(|p| serde_json::to_string(p).unwrap_or_default())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        t.input(&e::Event::Paste(paths))?;
+                    }
+                    if icon(ui, Icon::Search, "출력 검색  ·  Ctrl/⌘ F").clicked() {
+                        self.panel.search = Some(Default::default());
+                    }
+                    if self.startup.is_some() && ui.button("초기화 로그").clicked() {
+                        self.panel.log = true;
+                    }
+                    Ok(())
+                },
+            )
+            .inner
+        })?;
+        bar(ui, 28., |ui| {
+            ui.add_space(7.);
+            let arrow = if self.panel.processes {
+                Icon::Down
+            } else {
+                Icon::Right
+            };
+            let open = icon(ui, arrow, "프로세스 목록").clicked();
+            place_icon(ui, Icon::Activity);
+            if ui.button("프로세스").clicked() || open {
+                self.panel.processes ^= true;
             }
         });
-        if let Some(query) = &mut self.panel.search {
-            let mut close = false;
-            ui.horizontal(|ui| {
-                let response = ui.add(
-                    e::TextEdit::singleline(query)
-                        .id(ui.id().with("term-search"))
-                        .hint_text("출력에서 찾기"),
-                );
-                if query.is_empty() {
-                    response.request_focus();
-                }
-                if ui.button("갱신").clicked() {
-                    self.panel.history = t.history();
-                }
-                close = ui.button("닫기").clicked() || ui.input(|i| i.key_pressed(e::Key::Escape));
-            });
-            let needle = query.to_lowercase();
-            let mut action = None;
-            e::ScrollArea::vertical()
-                .id_salt("terminal-find")
-                .max_height(150.)
-                .show(ui, |ui| {
-                    for line in self
-                        .panel
-                        .history
-                        .iter()
-                        .rev()
-                        .filter(|line| !line.is_empty() && line.to_lowercase().contains(&needle))
-                        .take(200)
-                    {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.small_button("복사").clicked() {
-                                ui.ctx().copy_text(line.clone());
-                            }
-                            ui.monospace(line);
-                            for word in line.split_whitespace().filter(|s| {
-                                s.starts_with("http://")
-                                    || s.starts_with("https://")
-                                    || s.starts_with("file://")
-                            }) {
-                                if ui.small_button("열기").on_hover_text(word).clicked() {
-                                    action = Some(word.to_string());
-                                }
-                            }
-                        });
-                    }
-                });
-            if let Some(target) = action {
-                crate::desktop::open(&self.tree.root, &target, false)?;
-            }
-            if close {
-                self.panel.search = None;
-                self.panel.history.clear();
-            }
-        }
         if self.panel.processes {
             let roots: Vec<_> = self.terminals.values().filter_map(Terminal::pid).collect();
             let p = &mut self.panel;
@@ -788,7 +1101,7 @@ impl Ignored {
     }
 }
 impl Workspace {
-    fn update_button(&mut self, ui: &mut Ui) {
+    pub(super) fn update_button(&mut self, ui: &mut Ui) {
         if self.tools.installer.is_some() {
             ui.spinner();
             ui.label("설치 파일 다운로드 및 검증 중");

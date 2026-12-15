@@ -15,11 +15,16 @@ use std::{
 };
 
 enum Step {
+    Reconnect(usize),
     Launch,
     Prompt,
     Input,
-    Diff,
+    Question,
+    Answer(usize),
+    Confirm,
+    Diff(usize),
     Back,
+    Shortcut(usize),
     Capture,
     Idle,
     Streaming,
@@ -63,8 +68,12 @@ impl Benchmark {
             "--benchmark <worktree> <node> <fixture> [png]"
         );
         Ok(Self {
+            step: if args.len() == 3 && std::env::var_os("LITE_NATIVE_UI_FIXTURE").is_some() {
+                Step::Reconnect(0)
+            } else {
+                Step::Launch
+            },
             args,
-            step: Step::Launch,
             commands: None,
             since: Instant::now(),
             packets: 0,
@@ -72,6 +81,12 @@ impl Benchmark {
     }
     pub fn prepare(&mut self, ws: &mut Workspace, ui: &mut EguiGlow) -> Result<()> {
         let ctx = ui.egui_ctx.clone();
+        if let Step::Reconnect(i) = self.step {
+            if i == 0 {
+                ws.reconnect_fixture(true);
+            }
+            return Ok(());
+        }
         if matches!(self.step, Step::Launch) {
             if std::env::var_os("LITE_NATIVE_UI_FIXTURE").is_some() {
                 ws.fixture();
@@ -97,6 +112,11 @@ impl Benchmark {
         }
         let input = self.commands.as_ref().and_then(|rx| rx.try_recv().ok());
         let term = ws.codex()?;
+        ensure!(
+            !term.text().contains("ANSWER_ERROR"),
+            "질문 답변 키가 변경되었습니다. {}",
+            term.text()
+        );
         ensure!(!term.closed, "테스트 터미널이 종료되었습니다.");
         match self.step {
             Step::Prompt if term.text().contains("codex>") => {
@@ -111,13 +131,110 @@ impl Benchmark {
                     term.text().matches("검증_INPUT").count() == 1,
                     "한글 입력 중복 또는 누락"
                 );
-                click(ui, ws.diff_button.context("변경된 파일이 없습니다.")?);
-                self.step = Step::Diff;
+                ui.egui_winit
+                    .egui_input_mut()
+                    .events
+                    .extend([Event::Text("/question-keys".into()), key(Key::Enter, false)]);
+                self.step = Step::Question;
             }
-            Step::Diff => {
-                ensure!(ws.tab() == Tab::Diff, "파일 탭 전환 실패");
-                click(ui, ws.codex_button.context("Codex 탭이 없습니다.")?);
-                self.step = Step::Back;
+            Step::Question if term.text().contains("QUESTION_KEYS") => {
+                self.step = Step::Answer(0);
+                ctx.request_repaint();
+            }
+            Step::Answer(index) => {
+                let events = &mut ui.egui_winit.egui_input_mut().events;
+                let sequence = [
+                    Key::ArrowDown,
+                    Key::ArrowUp,
+                    Key::ArrowRight,
+                    Key::ArrowLeft,
+                    Key::Tab,
+                    Key::Tab,
+                    Key::Escape,
+                    Key::Num2,
+                    Key::Space,
+                    Key::Enter,
+                    Key::Enter,
+                ];
+                let mut event = key(sequence[index], false);
+                if let Event::Key { modifiers, .. } = &mut event {
+                    modifiers.shift = index == 5 || index == 9;
+                }
+                events.push(event);
+                if index == 7 {
+                    events.push(Event::Text("2".into()));
+                }
+                if index == 8 {
+                    events.push(Event::Text(" ".into()));
+                }
+                self.step = if index + 1 == sequence.len() {
+                    Step::Confirm
+                } else {
+                    Step::Answer(index + 1)
+                };
+                ctx.request_repaint();
+            }
+            Step::Confirm if term.text().contains("ANSWER_OK") => {
+                click(ui, ws.diff_button.context("변경된 파일이 없습니다.")?);
+                self.step = Step::Diff(0);
+            }
+            Step::Diff(i) => {
+                if i == 12 {
+                    ensure!(
+                        ws.tab() == Tab::Terminal(Kind::Codex),
+                        "마지막 파일 탭 닫기 실패"
+                    );
+                    click(ui, ws.diff_button.context("변경 파일이 없습니다.")?);
+                } else {
+                    ensure!(ws.tab() == Tab::Diff, "파일 탭 전환 실패 {i}");
+                    if i == 0 && ws.second_file.is_none() || i == 13 {
+                        click(ui, ws.codex_button.context("Codex 탭이 없습니다.")?);
+                        self.step = Step::Back;
+                        return Ok(());
+                    }
+                    match i {
+                        0 => click(ui, ws.second_file.unwrap()),
+                        8 => click(
+                            ui,
+                            ws.active_close().context("파일 탭 닫기 버튼이 없습니다.")?,
+                        ),
+                        11 => {
+                            ensure!(ws.first_file_active(), "인접 파일로 돌아오지 않았습니다.");
+                            click(
+                                ui,
+                                ws.active_close().context("남은 탭 닫기 버튼이 없습니다.")?,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                self.step = Step::Diff(i + 1);
+            }
+            Step::Shortcut(i) => {
+                ws.usage_fixture(i, &ctx);
+                let mut event = match i {
+                    0 | 1 => Some(key(Key::B, true)),
+                    2 => Some(key(Key::Comma, false)),
+                    6 | 11 | 16 | 21 | 37 => Some(key(Key::Escape, false)),
+                    7 => Some(key(Key::N, true)),
+                    12 => Some(key(Key::K, false)),
+                    17 => Some(key(Key::F, true)),
+                    18 => Some(Event::Text("codex>".into())),
+                    19 | 20 => Some(key(Key::Enter, false)),
+                    _ => None,
+                };
+                if let Some(Event::Key { modifiers, .. }) = &mut event {
+                    if i <= 1 || i == 20 {
+                        modifiers.shift = true;
+                    }
+                    if i == 2 || i == 12 {
+                        modifiers.mac_cmd = true;
+                        modifiers.command = true;
+                    }
+                }
+                let raw = ui.egui_winit.egui_input_mut();
+                raw.modifiers.shift = i == 20;
+                raw.events.extend(event);
             }
             Step::Idle if input.as_deref() == Some("start") => {
                 self.packets = term.packets;
@@ -143,15 +260,73 @@ impl Benchmark {
         Ok(())
     }
 
+    fn screenshot(&self, ui: &EguiGlow, size: [u32; 2], view: &str) -> Result<()> {
+        if let Some(path) = self.args.get(2) {
+            let name = std::path::Path::new(path).with_extension(format!("{view}.png"));
+            let pixels = ui.painter.read_screen_rgba(size);
+            let mut encoder = png::Encoder::new(std::fs::File::create(name)?, size[0], size[1]);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.write_header()?.write_image_data(pixels.as_raw())?;
+        }
+        Ok(())
+    }
     pub fn verify(&mut self, ws: &mut Workspace, ui: &EguiGlow, size: [u32; 2]) -> Result<bool> {
         match self.step {
+            Step::Reconnect(i) => {
+                if i < 6 {
+                    self.step = Step::Reconnect(i + 1);
+                } else {
+                    self.screenshot(ui, size, "reconnect")?;
+                    ws.reconnect_fixture(false);
+                    self.step = Step::Launch;
+                }
+                ui.egui_ctx.request_repaint();
+            }
             Step::Back => {
                 ensure!(
                     ws.tab() == Tab::Terminal(Kind::Codex)
                         && ws.codex()?.text().contains("검증_INPUT"),
                     "탭 복귀 후 출력 유실"
                 );
-                self.step = Step::Capture;
+                self.step = if self.args.len() == 3 {
+                    Step::Shortcut(0)
+                } else {
+                    Step::Capture
+                };
+                ui.egui_ctx.request_repaint();
+            }
+            Step::Shortcut(i) => {
+                let expected = match i {
+                    0 => "hidden",
+                    2..=5 => "settings",
+                    7..=10 => "new-task",
+                    12..=15 => "jump",
+                    17..=20 => "search",
+                    24..=30 | 37 => "limits",
+                    31..=36 => "history",
+                    _ => "terminal",
+                };
+                let got = ws.fixture_view();
+                ensure!(
+                    got == expected,
+                    "단축키 검사 {i} · 기대 {expected}, 실제 {got}"
+                );
+                if (18..=20).contains(&i) {
+                    let (current, total) =
+                        ws.search_result().context("터미널 검색 결과가 없습니다.")?;
+                    ensure!(
+                        current == if i == 19 { 2 } else { 1 } && total >= 2,
+                        "검색 결과 이동 실패 {i} · {current}/{total}"
+                    );
+                }
+                if matches!(i, 5 | 10 | 15 | 20 | 30 | 36) {
+                    self.screenshot(ui, size, expected)?;
+                }
+                self.step = if i < 41 {
+                    Step::Shortcut(i + 1)
+                } else {
+                    Step::Capture
+                };
                 ui.egui_ctx.request_repaint();
             }
             Step::Capture => {
@@ -173,7 +348,12 @@ impl Benchmark {
                 println!("DONE {}", ws.codex()?.packets - self.packets);
                 return Ok(true);
             }
-            Step::Diff => ui.egui_ctx.request_repaint(),
+            Step::Diff(i) => {
+                if i == 8 {
+                    self.screenshot(ui, size, "diff")?;
+                }
+                ui.egui_ctx.request_repaint();
+            }
             _ => {}
         }
         Ok(false)

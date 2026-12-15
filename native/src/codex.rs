@@ -1,4 +1,8 @@
 pub mod bridge;
+pub mod quota;
+mod status;
+pub use status::Status;
+pub(crate) mod trust;
 use crate::storage::valid_id;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -153,7 +157,7 @@ pub struct Session {
     pub id: String,
     pub title: String,
     pub child: bool,
-    pub running: bool,
+    pub status: Status,
     pub updated: i64,
 }
 
@@ -163,7 +167,7 @@ pub struct Report {
     pub sessions: Vec<Session>,
     pub models: Vec<String>,
     pub efforts: std::collections::HashMap<String, Vec<String>>,
-    pub quota: Vec<String>,
+    pub quota: quota::Quota,
     pub error: String,
 }
 
@@ -171,73 +175,6 @@ impl Report {
     pub fn can_resume(&self, root: &Path, id: &str) -> bool {
         self.root == root && valid_id(id) && self.sessions.iter().any(|s| !s.child && s.id == id)
     }
-}
-
-fn quota(data: &Value) -> Vec<String> {
-    let mut lines = vec![];
-    let buckets: Vec<&Value> = match data["rateLimitsByLimitId"].as_object() {
-        Some(map) if !map.is_empty() => map.values().collect(),
-        _ => vec![&data["rateLimits"]],
-    };
-    for bucket in buckets {
-        for key in ["primary", "secondary"] {
-            let Some(used) = bucket[key]["usedPercent"].as_f64() else {
-                continue;
-            };
-            let label = match bucket[key]["windowDurationMins"].as_u64().unwrap_or(0) {
-                0 => "한도".into(),
-                n if n % 10080 == 0 => format!("{}주", n / 10080),
-                n if n % 1440 == 0 => format!("{}일", n / 1440),
-                n if n % 60 == 0 => format!("{}시간", n / 60),
-                n => format!("{n}분"),
-            };
-            let reset = bucket[key]["resetsAt"]
-                .as_i64()
-                .and_then(|v| chrono::DateTime::from_timestamp(v, 0))
-                .map(|v| {
-                    format!(
-                        " · {} 초기화",
-                        v.with_timezone(&chrono::Local).format("%m/%d %H:%M")
-                    )
-                })
-                .unwrap_or_default();
-            let name = bucket["limitName"].as_str().unwrap_or("");
-            lines.push(
-                format!(
-                    "{}  {} · {}% 남음{reset}",
-                    name,
-                    label,
-                    (100. - used).clamp(0., 100.)
-                )
-                .trim()
-                .into(),
-            );
-        }
-    }
-    if let Some(plan) = data["rateLimits"]["planType"].as_str() {
-        lines.insert(0, plan.to_string());
-    }
-    if let Some(n) = data["rateLimitResetCredits"]["availableCount"].as_u64() {
-        lines.push(format!("초기화권 {n}개"));
-        let mut dates = data["rateLimitResetCredits"]["credits"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|c| c["status"] == "available")
-            .filter_map(|c| c["expiresAt"].as_i64())
-            .filter(|v| *v > chrono::Local::now().timestamp())
-            .collect::<Vec<_>>();
-        dates.sort_unstable();
-        for v in dates {
-            if let Some(d) = chrono::DateTime::from_timestamp(v, 0) {
-                lines.push(format!(
-                    "{} 만료",
-                    d.with_timezone(&chrono::Local).format("%m/%d %H:%M")
-                ));
-            }
-        }
-    }
-    lines
 }
 
 fn sessions(data: &Value, root: &Path) -> Vec<Session> {
@@ -253,7 +190,7 @@ fn sessions(data: &Value, root: &Path) -> Vec<Session> {
             continue;
         }
         let child = entry["parentThreadId"].is_string() || entry["source"]["subAgent"].is_object();
-        let running = entry["status"]["type"] == "active";
+        let status = Status::thread(entry);
         let title = ["name", "agentNickname", "preview"]
             .iter()
             .filter_map(|key| entry[key].as_str())
@@ -270,14 +207,14 @@ fn sessions(data: &Value, root: &Path) -> Vec<Session> {
                 .collect(),
             child,
             updated: entry["updatedAt"].as_i64().unwrap_or_default(),
-            running,
+            status,
         });
     }
     list
 }
 
-fn inspect(root: PathBuf, full: bool) -> Result<Report> {
-    if full {
+fn inspect(root: PathBuf, full: bool, connect: bool) -> Result<Report> {
+    if connect {
         let mut daemon = server()
             .args(["daemon", "start"])
             .stdin(Stdio::null())
@@ -315,7 +252,7 @@ fn inspect(root: PathBuf, full: bool) -> Result<Report> {
         }
         report
             .sessions
-            .sort_by_key(|s| (!s.running, std::cmp::Reverse(s.updated)));
+            .sort_by_key(|s| (!s.status.active(), std::cmp::Reverse(s.updated)));
         if full {
             if let Ok(data) = client.call("model/list", json!({"limit":100})) {
                 for m in data["data"].as_array().into_iter().flatten() {
@@ -341,7 +278,7 @@ fn inspect(root: PathBuf, full: bool) -> Result<Report> {
                 "account/rateLimits/read",
                 json!({"excludeResetCreditDetails":false}),
             ) {
-                Ok(data) => report.quota = quota(&data),
+                Ok(data) => report.quota = quota::parse(&data),
                 Err(e) => report.error = e.to_string(),
             }
         }
@@ -363,12 +300,15 @@ impl Monitor {
     pub fn fixture(&mut self, root: &Path) {
         self.enabled = true;
         self.report.root = root.to_owned();
-        self.report.quota = vec!["5시간 · 72% 남음".into(), "1주 · 88% 남음".into()];
+        let now = chrono::Local::now().timestamp();
+        self.report.quota = quota::parse(
+            &json!({"rateLimits":{"planType":"pro","primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":now+7260},"secondary":{"usedPercent":60,"windowDurationMins":10080,"resetsAt":now+265000}},"rateLimitResetCredits":{"availableCount":3,"credits":[{"status":"available","grantedAt":now-86400,"expiresAt":now+86400}]}}),
+        );
         self.report.models = vec!["fixture-model".into()];
         self.report.sessions = vec![Session {
             id: "00000000-aaaa-1111-2222-0123456789ab".into(),
             title: "한글 입력과 탭 전환 확인".into(),
-            running: false,
+            status: Status::Completed,
             child: false,
             updated: 0,
         }];
@@ -395,6 +335,9 @@ impl Monitor {
                         report.quota = std::mem::take(&mut self.report.quota);
                         report.error = std::mem::take(&mut self.report.error);
                     }
+                    if *full && !report.error.is_empty() {
+                        report.quota = std::mem::take(&mut self.report.quota);
+                    }
                     self.revision += 1;
                     self.report = report;
                     self.error.clear();
@@ -414,9 +357,10 @@ impl Monitor {
         if full || different || (active && self.next.is_none_or(|t| t <= now)) {
             let (tx, rx) = mpsc::channel();
             let path = root.to_owned();
+            let connect = self.revision == 0 || !self.error.is_empty();
             let wake = ctx.clone();
             thread::spawn(move || {
-                let _ = tx.send(inspect(path, full));
+                let _ = tx.send(inspect(path, full, connect));
                 wake.request_repaint();
             });
             self.pending = Some((full, rx));
@@ -466,28 +410,19 @@ mod tests {
     }
 
     #[test]
-    fn weekly_only() {
-        assert_eq!(
-            quota(
-                &json!({"rateLimits":{"primary":null,"secondary":{"windowDurationMins":10080,"usedPercent":2}}})
-            ),
-            ["1주 · 98% 남음"]
-        );
-    }
-    #[test]
     #[ignore = "실제 Codex 계정의 읽기 전용 조회"]
     fn live_monitor() -> Result<()> {
         let root = std::env::current_dir()?.parent().unwrap().canonicalize()?;
-        let report = inspect(root, true)?;
+        let report = inspect(root, true, true)?;
         anyhow::ensure!(
-            !report.models.is_empty() && !report.quota.is_empty(),
+            !report.models.is_empty() && !report.quota.buckets.is_empty(),
             "Codex 모델 또는 사용량 조회 실패 {}",
             report.error
         );
         println!(
             "모델 {}개, 한도 항목 {}개, 현재 경로 세션 {}개",
             report.models.len(),
-            report.quota.len(),
+            report.quota.buckets.len(),
             report.sessions.len()
         );
         Ok(())

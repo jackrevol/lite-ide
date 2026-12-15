@@ -1,10 +1,16 @@
+mod find;
 use anyhow::Result;
 use egui::{Color32 as C, Event, ImeEvent, Key, Rect, vec2};
+pub use find::Search;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
     io::{Read, Write},
     path::Path,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
     thread,
 };
 use vt100::{Color, Parser};
@@ -215,7 +221,58 @@ impl vt100::Callbacks for Replies {
     }
 }
 
+fn navigation_key(key: Key, m: egui::Modifiers, application: bool) -> Option<String> {
+    if m.mac_cmd
+        && matches!(
+            key,
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+        )
+    {
+        return None;
+    }
+    let modifier = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.ctrl);
+    let suffix = match key {
+        Key::ArrowUp => "A",
+        Key::ArrowDown => "B",
+        Key::ArrowRight => "C",
+        Key::ArrowLeft => "D",
+        Key::Home => "H",
+        Key::End => "F",
+        Key::Insert => "2~",
+        Key::Delete => "3~",
+        Key::PageUp => "5~",
+        Key::PageDown => "6~",
+        Key::F1 => "P",
+        Key::F2 => "Q",
+        Key::F3 => "R",
+        Key::F4 => "S",
+        Key::F5 => "15~",
+        Key::F6 => "17~",
+        Key::F7 => "18~",
+        Key::F8 => "19~",
+        Key::F9 => "20~",
+        Key::F10 => "21~",
+        Key::F11 => "23~",
+        Key::F12 => "24~",
+        _ => return None,
+    };
+    Some(if let Some(number) = suffix.strip_suffix('~') {
+        if modifier == 1 {
+            format!("\x1b[{suffix}")
+        } else {
+            format!("\x1b[{number};{modifier}~")
+        }
+    } else if modifier != 1 {
+        format!("\x1b[1;{modifier}{suffix}")
+    } else if application || matches!(key, Key::F1 | Key::F2 | Key::F3 | Key::F4) {
+        format!("\x1bO{suffix}")
+    } else {
+        format!("\x1b[{suffix}")
+    })
+}
+
 pub struct Terminal {
+    foreground: Arc<AtomicBool>,
     child: Box<dyn Child + Send + Sync>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -244,6 +301,8 @@ impl Terminal {
         let child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
         let (tx, inbox) = mpsc::sync_channel(64);
+        let foreground = Arc::new(AtomicBool::new(true));
+        let visible = foreground.clone();
         thread::spawn(move || {
             let mut buf = [0; 16384];
             loop {
@@ -253,7 +312,11 @@ impl Terminal {
                         if tx.send(buf[..n].to_vec()).is_err() {
                             return;
                         }
-                        ctx.request_repaint();
+                        if visible.load(Ordering::Relaxed) {
+                            ctx.request_repaint();
+                        } else {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
@@ -265,6 +328,7 @@ impl Terminal {
         let parser =
             Parser::new_with_callbacks(36.try_into()?, 96.try_into()?, 10_000, Replies::default());
         Ok(Self {
+            foreground,
             master: pair.master,
             writer,
             inbox,
@@ -279,6 +343,9 @@ impl Terminal {
         })
     }
 
+    pub fn set_foreground(&self, visible: bool) {
+        self.foreground.store(visible, Ordering::Relaxed);
+    }
     pub fn receive(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());
@@ -311,23 +378,6 @@ impl Terminal {
         self.waiting = true;
         Some(msg)
     }
-    pub fn history(&mut self) -> Vec<String> {
-        let screen = self.parser.screen_mut();
-        let before = screen.scrollback();
-        let (height, width) = screen.size();
-        let height = height.get() as usize;
-        let mut pos = screen.scrollback_len();
-        let mut lines = vec![];
-        while pos > 0 {
-            screen.set_scrollback(pos);
-            lines.extend(screen.rows(0, width.get()).take(pos.min(height)));
-            pos = pos.saturating_sub(height);
-        }
-        screen.set_scrollback(0);
-        lines.extend(screen.rows(0, width.get()));
-        screen.set_scrollback(before);
-        lines
-    }
     pub fn pid(&self) -> Option<u32> {
         if self.closed {
             None
@@ -337,6 +387,67 @@ impl Terminal {
     }
     pub fn text(&self) -> String {
         self.parser.screen().contents()
+    }
+    pub fn composing(&self) -> bool {
+        !self.composition.is_empty()
+    }
+    pub fn route(
+        &mut self,
+        ctx: &egui::Context,
+        event: &Event,
+        modifiers: egui::Modifiers,
+        kind: Kind,
+    ) -> Result<()> {
+        if let Event::Key {
+            key,
+            modifiers: m,
+            pressed: true,
+            ..
+        } = event
+        {
+            if m.mac_cmd && *key == Key::A {
+                let (rows, cols) = self.parser.screen().size();
+                self.selection = Some(((0, 0), (rows.get() - 1, cols.get() - 1)));
+                return Ok(());
+            }
+            if *key == Key::Enter && (kind == Kind::Shell || m.mac_cmd || m.alt) {
+                return self.input(&Event::Text(if m.alt { "\x1b\r" } else { "\r" }.into()));
+            }
+            if m.shift && matches!(key, Key::PageUp | Key::PageDown) {
+                let screen = self.parser.screen_mut();
+                let n = screen.size().0.get() as isize;
+                screen.set_scrollback(
+                    screen
+                        .scrollback()
+                        .saturating_add_signed(if *key == Key::PageUp { n } else { -n }),
+                );
+                return Ok(());
+            }
+        }
+        let copy_key = matches!(event,Event::Key{key:Key::C,modifiers:m,pressed:true,..} if m.ctrl || m.mac_cmd);
+        if copy_key || matches!(event, Event::Copy) {
+            if let Some((a, b)) = self.selection {
+                let (start, end) = (a.min(b), a.max(b));
+                ctx.copy_text(self.parser.screen().contents_between(
+                    start.0,
+                    start.1,
+                    end.0,
+                    end.1 + 1,
+                ));
+                return Ok(());
+            }
+            if modifiers.shift || matches!(event,Event::Key{modifiers:m,..} if m.shift||m.mac_cmd) {
+                return Ok(());
+            }
+        }
+        if matches!(event, Event::Key{key:Key::V,modifiers:m,pressed:true,..} if m.ctrl || m.mac_cmd)
+        {
+            if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                return self.input(&Event::Paste(text));
+            }
+            return Ok(());
+        }
+        self.input(event)
     }
     pub fn input(&mut self, event: &Event) -> Result<()> {
         if self.closed {
@@ -357,10 +468,18 @@ impl Terminal {
                 s.clone()
             }
             Event::Text(s) => s.clone(),
-            Event::Paste(s) if screen.bracketed_paste() => {
-                format!("\x1b[200~{}\x1b[201~", s.replace('\x1b', ""))
+            Event::Paste(s) => {
+                let value = s
+                    .replace("\r\n", "\r")
+                    .replace('\n', "\r")
+                    .replace('\x1b', "");
+                if screen.bracketed_paste() {
+                    format!("\x1b[200~{value}\x1b[201~")
+                } else {
+                    value
+                }
             }
-            Event::Paste(s) => s.clone(),
+            Event::Cut if cfg!(windows) => "\x18".into(),
             Event::Copy if !cfg!(target_os = "macos") => "\x03".into(),
             Event::Key {
                 key,
@@ -368,7 +487,14 @@ impl Terminal {
                 modifiers: m,
                 ..
             } if self.composition.is_empty() => {
-                if m.ctrl && key.name().len() == 1 && key.name().as_bytes()[0].is_ascii_alphabetic()
+                if let Some(sequence) = navigation_key(*key, *m, screen.application_cursor()) {
+                    sequence
+                } else if m.ctrl
+                    && !m.shift
+                    && !m.alt
+                    && !m.mac_cmd
+                    && key.name().len() == 1
+                    && key.name().as_bytes()[0].is_ascii_alphabetic()
                 {
                     ((key.name().as_bytes()[0] & 31) as char).to_string()
                 } else {
@@ -388,30 +514,25 @@ impl Terminal {
                         Key::Enter if m.ctrl => "\x1b[13;5u",
                         Key::Enter if m.shift => "\x1b[13;2u",
                         Key::Enter => "\r",
+                        Key::Tab if m.shift => "\x1b[Z",
                         Key::Tab => "\t",
+                        Key::Escape if m.alt => "\x1b\x1b",
                         Key::Escape => "\x1b",
+                        Key::Backspace if m.alt => "\x1b\x7f",
+
+                        Key::Backspace if m.ctrl => "\x08",
                         Key::Backspace => "\x7f",
-                        Key::Delete => "\x1b[3~",
-                        Key::Home => "\x1b[H",
-                        Key::End => "\x1b[F",
-                        Key::PageUp => "\x1b[5~",
-                        Key::PageDown => "\x1b[6~",
-                        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
-                            let prefix = if screen.application_cursor() {
-                                "\x1bO"
-                            } else {
-                                "\x1b["
-                            };
-                            let end = match key {
-                                Key::ArrowUp => "A",
-                                Key::ArrowDown => "B",
-                                Key::ArrowRight => "C",
-                                _ => "D",
-                            };
-                            return Ok(self
-                                .writer
-                                .write_all(format!("{prefix}{end}").as_bytes())?);
-                        }
+                        Key::Space if m.ctrl => "\x00",
+                        Key::Num2 if m.ctrl && m.shift => "\x00",
+                        Key::Num3 if m.ctrl => "\x1b",
+                        Key::Num4 if m.ctrl => "\x1c",
+                        Key::Num5 if m.ctrl => "\x1d",
+                        Key::Num6 if m.ctrl => "\x1e",
+                        Key::Num7 | Key::Minus if m.ctrl => "\x1f",
+                        Key::Num8 if m.ctrl => "\x7f",
+                        Key::OpenBracket if m.ctrl => "\x1b",
+                        Key::Backslash if m.ctrl => "\x1c",
+                        Key::CloseBracket if m.ctrl => "\x1d",
                         _ => return Ok(()),
                     }
                     .into()
@@ -430,8 +551,8 @@ impl Terminal {
     pub fn draw(&mut self, ui: &mut egui::Ui) -> Result<()> {
         let (area, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-        let area = area.shrink(12.);
-        let cell = vec2(8., 18.);
+        let area = area.shrink2(vec2(2., 5.));
+        let cell = vec2(8., 20.);
         let rows = (area.height() / cell.y).clamp(2., 300.) as u16;
         let cols = (area.width() / cell.x).clamp(10., 500.) as u16;
         let size = (rows.try_into()?, cols.try_into()?);
@@ -495,37 +616,16 @@ impl Terminal {
                 }
             }
         }
-        if ui.is_enabled() && !ui.ctx().wants_keyboard_input() && ui.ctx().current_pass_index() == 0
-        {
-            for event in ui.input(|i| i.events.clone()) {
-                if matches!(event, Event::Copy)
-                    && let Some(((a, b), (c, d))) = selected
-                {
-                    ui.ctx()
-                        .copy_text(self.parser.screen().contents_between(a, b, c, d + 1));
-                    continue;
-                }
-                self.input(&event)?
-            }
+        if response.clicked() || response.drag_started() {
+            ui.memory_mut(|m| m.stop_text_input());
         }
         let screen = self.parser.screen();
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 4, C::from_rgb(20, 22, 27));
+        painter.rect_filled(area, 0, ui.visuals().extreme_bg_color);
+        let dark = ui.visuals().dark_mode;
         let font = egui::FontId::monospace(13.);
         let position = |r: u16, c: u16| area.min + vec2(c as f32 * cell.x, r as f32 * cell.y);
         for r in 0..rows {
-            if let Some(((a, b), (y, x))) = selected
-                && r >= a
-                && r <= y
-            {
-                let left = if r == a { b } else { 0 };
-                let right = if r == y { x + 1 } else { cols };
-                painter.rect_filled(
-                    Rect::from_min_max(position(r, left), position(r + 1, right)),
-                    0,
-                    C::from_rgb(46, 79, 100),
-                );
-            }
             for c in 0..cols {
                 let Some(ch) = screen.cell(r, c) else {
                     continue;
@@ -535,12 +635,12 @@ impl Terminal {
                 {
                     continue;
                 }
-                let mut fg = color(ch.fgcolor(), C::from_gray(218));
-                let mut bg = color(ch.bgcolor(), C::TRANSPARENT);
+                let mut fg = color(ch.fgcolor(), ui.visuals().text_color(), dark);
+                let mut bg = color(ch.bgcolor(), C::TRANSPARENT, dark);
                 if ch.inverse() {
                     std::mem::swap(&mut fg, &mut bg);
                     if fg == C::TRANSPARENT {
-                        fg = C::BLACK;
+                        fg = ui.visuals().extreme_bg_color;
                     }
                 }
                 let pos = position(r, c);
@@ -567,6 +667,18 @@ impl Terminal {
                     );
                 }
             }
+            if let Some(((a, b), (y, x))) = selected
+                && r >= a
+                && r <= y
+            {
+                let left = if r == a { b } else { 0 };
+                let right = if r == y { x + 1 } else { cols };
+                painter.rect_filled(
+                    Rect::from_min_max(position(r, left), position(r + 1, right)),
+                    0,
+                    C::from_rgba_unmultiplied(99, 118, 169, if dark { 85 } else { 51 }),
+                );
+            }
         }
         let (y, x) = screen.cursor_position();
         let cursor = Rect::from_min_size(position(y, x), cell);
@@ -585,7 +697,11 @@ impl Terminal {
                 painter.rect_filled(
                     Rect::from_min_size(cursor.min, vec2(2., 17.)),
                     0,
-                    super::MINT,
+                    if dark {
+                        C::from_rgb(161, 180, 238)
+                    } else {
+                        C::from_rgb(82, 102, 140)
+                    },
                 );
             }
             if !self.composition.is_empty() {
@@ -594,7 +710,11 @@ impl Terminal {
                     egui::Align2::LEFT_CENTER,
                     &self.composition,
                     font,
-                    super::MINT,
+                    if dark {
+                        C::from_rgb(161, 180, 238)
+                    } else {
+                        C::from_rgb(82, 102, 140)
+                    },
                 );
             }
         }
@@ -610,15 +730,22 @@ impl Drop for Terminal {
     }
 }
 
-fn color(value: Color, default: C) -> C {
+fn color(value: Color, default: C, dark: bool) -> C {
     match value {
         Color::Default => default,
         Color::Rgb(r, g, b) => C::from_rgb(r, g, b),
         Color::Idx(i @ 0..=15) => {
-            let rgb = [
-                0x20232b, 0xff727f, 0x68d6a4, 0xf6c177, 0x80b7ff, 0xd8a6ff, 0x63dbe1, 0xd9dde5,
-                0x828994, 0xff9499, 0x91efb5, 0xffda93, 0xa4caff, 0xe8c6ff, 0x8eeff6, 0xffffff,
-            ][i as usize];
+            let rgb = if dark {
+                [
+                    0x18181b, 0xe58b88, 0x94c79b, 0xd6be89, 0x91b2e4, 0xc29fd6, 0x8fc7d0, 0xe4e4e7,
+                    0x828994, 0xff9499, 0x91efb5, 0xffda93, 0xa4caff, 0xe8c6ff, 0x8eeff6, 0xffffff,
+                ]
+            } else {
+                [
+                    0x27272a, 0xb53e3e, 0x357743, 0x8e6d20, 0x365f9d, 0x8655a1, 0x267785, 0xf4f4f5,
+                    0x666670, 0x9a2828, 0x29673d, 0x785719, 0x2f5194, 0x75389a, 0x266a7b, 0xffffff,
+                ]
+            }[i as usize];
             C::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
         }
         Color::Idx(i @ 16..=231) => {
@@ -661,6 +788,21 @@ mod tests {
         assert_eq!(cmd.get_argv()[2], task.thread.as_str());
         assert!(!cmd.get_argv().iter().any(|arg| arg == "DO_NOT_SEND"));
         Ok(())
+    }
+    #[test]
+    fn xterm_navigation_keeps_modifiers_and_cursor_modes() {
+        for (key, m, app, code) in [
+            (Key::ArrowDown, egui::Modifiers::NONE, false, "\x1b[B"),
+            (Key::ArrowDown, egui::Modifiers::NONE, true, "\x1bOB"),
+            (Key::ArrowLeft, egui::Modifiers::CTRL, true, "\x1b[1;5D"),
+            (Key::ArrowRight, egui::Modifiers::SHIFT, false, "\x1b[1;2C"),
+            (Key::Home, egui::Modifiers::ALT, false, "\x1b[1;3H"),
+            (Key::Delete, egui::Modifiers::CTRL, false, "\x1b[3;5~"),
+            (Key::F1, egui::Modifiers::NONE, false, "\x1bOP"),
+            (Key::F12, egui::Modifiers::NONE, false, "\x1b[24~"),
+        ] {
+            assert_eq!(navigation_key(key, m, app).as_deref(), Some(code));
+        }
     }
     #[test]
     fn split_utf8_color_and_cursor_report() {

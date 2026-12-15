@@ -33,7 +33,7 @@ use winit::{
 };
 use workspace::Workspace;
 
-const MINT: egui::Color32 = egui::Color32::from_rgb(109, 222, 185);
+const MINT: egui::Color32 = egui::Color32::from_rgb(108, 177, 123);
 
 struct Display {
     ui: EguiGlow,
@@ -49,11 +49,25 @@ impl Display {
         proxy: EventLoopProxy<Instant>,
     ) -> Result<Self> {
         let attrs = Window::default_attributes()
-            .with_title("Lite IDE · Native")
-            .with_inner_size(LogicalSize::new(1320., 850.))
+            .with_title("Lite IDE")
+            .with_inner_size(
+                if hidden && std::env::var_os("LITE_NATIVE_COMPACT").is_some() {
+                    LogicalSize::new(960., 600.)
+                } else {
+                    LogicalSize::new(1320., 850.)
+                },
+            )
             .with_min_inner_size(LogicalSize::new(900., 540.))
             .with_active(!hidden)
             .with_visible(false);
+        #[cfg(target_os = "macos")]
+        let attrs = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs
+                .with_titlebar_transparent(true)
+                .with_title_hidden(true)
+                .with_fullsize_content_view(true)
+        };
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attrs))
             .build(events, ConfigTemplateBuilder::new(), |mut configs| {
@@ -134,7 +148,17 @@ impl App {
             );
             bench.prepare(&mut self.workspace, &mut d.ui)?;
         }
+        self.workspace
+            .route_input(&d.ui.egui_ctx, d.ui.egui_winit.egui_input_mut());
         d.ui.run(&d.window, |ctx| self.workspace.draw(ctx));
+        if self.benchmark.is_none() {
+            if self.workspace.drag_title {
+                let _ = d.window.drag_window();
+            }
+            if self.workspace.zoom_title {
+                d.window.set_maximized(!d.window.is_maximized());
+            }
+        }
         d.ui.paint(&d.window);
         if self.workspace.is_installing() {
             return Ok(true);
@@ -185,7 +209,26 @@ impl ApplicationHandler<Instant> for App {
             }
             _ => {}
         }
-        if d.ui.on_window_event(&d.window, &event).repaint {
+        let raw = d.ui.egui_winit.egui_input();
+        let before = raw.events.len();
+        let modifiers = raw.modifiers;
+        let clipboard_key = modifiers.command
+            && matches!(&event,WindowEvent::KeyboardInput{event,..} if event.state.is_pressed() && event.physical_key==winit::keyboard::KeyCode::KeyV);
+        let repaint = d.ui.on_window_event(&d.window, &event).repaint;
+        // egui-winit은 클립보드가 이미지뿐이면 붙여넣기 이벤트를 만들지 않습니다.
+        if clipboard_key && d.ui.egui_winit.egui_input().events.len() == before {
+            d.ui.egui_winit
+                .egui_input_mut()
+                .events
+                .push(egui::Event::Key {
+                    key: egui::Key::V,
+                    physical_key: Some(egui::Key::V),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                });
+        }
+        if repaint || clipboard_key {
             self.next = Some(Instant::now());
         }
     }

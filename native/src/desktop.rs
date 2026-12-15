@@ -1,6 +1,6 @@
 use crate::{jobs::command, storage::Preferences};
 use anyhow::{Result, ensure};
-use std::{path::Path, thread, time::Duration};
+use std::{path::Path, thread};
 
 pub fn sound(settings: &Preferences) {
     let s = settings.clone();
@@ -10,37 +10,99 @@ pub fn sound(settings: &Preferences) {
         }
     });
 }
+const RATE: u32 = 22050;
+fn builtin_sound(sound: &str) -> Vec<i16> {
+    let notes: &[f64] = match sound {
+        "bell" => &[784.],
+        "glass" => &[1175., 1568.],
+        "pulse" => &[523., 523., 784.],
+        "gentle" => &[440., 554., 659.],
+        _ => &[659., 880.],
+    };
+    let samples = (f64::from(RATE) * (notes.len() as f64 * 0.18 + 0.18)).floor() as usize;
+    (0..samples)
+        .map(|i| {
+            let time = i as f64 / f64::from(RATE);
+            let sum = notes
+                .iter()
+                .enumerate()
+                .map(|(n, hz)| {
+                    let elapsed = time - n as f64 * 0.18;
+                    if elapsed < 0. {
+                        0.
+                    } else {
+                        (std::f64::consts::TAU * hz * elapsed).sin()
+                            * (elapsed / 0.008).min(1.)
+                            * (-elapsed * 12.).exp()
+                    }
+                })
+                .sum::<f64>();
+            ((sum * 0.28).clamp(-1., 1.) * 32767. + 0.5).floor() as i16
+        })
+        .collect()
+}
 fn play(s: &Preferences) -> Result<()> {
-    use rodio::{Decoder, OutputStreamBuilder, Sink, Source, source::SineWave};
+    use rodio::{Decoder, OutputStreamBuilder, Sink, buffer::SamplesBuffer};
     let stream = OutputStreamBuilder::open_default_stream()?;
     let sink = Sink::connect_new(stream.mixer());
     sink.set_volume(f32::from(s.volume.min(100)) / 100.);
-    if s.sound == "custom" {
+    let custom = || -> Result<_> {
         let file = std::fs::File::open(&s.custom)?;
         ensure!(
             file.metadata()?.len() <= 10 * 1024 * 1024,
             "사용자 알림음은 10MB 이하로 지정해 주세요."
         );
-        sink.append(Decoder::try_from(file)?.take_duration(Duration::from_secs(5)));
+        Ok(Decoder::try_from(file)?)
+    };
+    if s.sound == "custom"
+        && let Ok(source) = custom()
+    {
+        sink.append(source);
     } else {
-        let tones = match s.sound.as_str() {
-            "bell" => [988., 784.],
-            "pulse" => [440., 440.],
-            "glass" => [1318., 1568.],
-            "gentle" => [392., 494.],
-            _ => [660., 880.],
-        };
-        for hz in tones {
-            sink.append(
-                SineWave::new(hz)
-                    .take_duration(Duration::from_millis(170))
-                    .fade_in(Duration::from_millis(12))
-                    .amplify(0.15),
-            );
-        }
+        let pcm = builtin_sound(&s.sound)
+            .into_iter()
+            .map(|n| f32::from(n) / 32768.)
+            .collect::<Vec<_>>();
+        sink.append(SamplesBuffer::new(1, RATE, pcm));
     }
     sink.sleep_until_end();
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn builtin_pcm_matches_electron() {
+    use sha2::{Digest, Sha256};
+    // src/main/notification-service.ts의 builtinSound가 생성한 WAV에서 헤더를 뺀 PCM입니다.
+    for (name, sha) in [
+        (
+            "chime",
+            "2c8eb53463e629b690c2798ad74c2513aa4aff097173383c5af8693fc9b84c22",
+        ),
+        (
+            "bell",
+            "120b9caf97d96e80357282599b6aceff2df8a0b749fba0f14fa59c15ecb04327",
+        ),
+        (
+            "glass",
+            "4f9cd5f2ebb890b8274f0b335305d5df659e7e982e64bbd7408ee9b5b35a6e0f",
+        ),
+        (
+            "pulse",
+            "a909f8adb16e1646fe4d1127465511f9eee6116ef7e28107b53873bcc6f45bba",
+        ),
+        (
+            "gentle",
+            "80d376f4780d6a55d035d8aa6efca63032a1a9e068fafe3324aeec8f00496516",
+        ),
+    ] {
+        let pcm = builtin_sound(name)
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(format!("{:x}", Sha256::digest(pcm)), sha, "{name}");
+    }
+    assert_eq!(builtin_sound("custom"), builtin_sound("chime"));
 }
 pub fn notify(
     settings: &Preferences,

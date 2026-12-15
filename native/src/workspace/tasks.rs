@@ -12,33 +12,57 @@ pub(super) enum Dialog {
         branch: String,
         base: String,
         task: Task,
+        purpose: String,
         prompt: String,
         images: Vec<PathBuf>,
     },
     Edit(Task),
     Stop(Kind),
+    Forget(PathBuf),
     Remove {
+        root: PathBuf,
+        branch: String,
         discard: bool,
         changes: usize,
     },
 }
+fn request_text(purpose: &str, requirements: &str) -> String {
+    [("목적", purpose.trim()), ("요구사항", requirements.trim())]
+        .into_iter()
+        .filter(|(_, body)| !body.is_empty())
+        .map(|(title, body)| format!("## {title}\n{body}"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 fn options(ui: &mut Ui, task: &mut Task, report: &crate::codex::Report) {
+    ui.label(muted("작업 이름"));
+    ui.add(
+        e::TextEdit::singleline(&mut task.name)
+            .desired_width(f32::INFINITY)
+            .margin(e::Margin::same(9)),
+    );
+    model_options(ui, task, report);
+}
+
+fn effort_choices<'a>(report: &'a crate::codex::Report, model: &str) -> Vec<&'a str> {
+    let mut choices = vec![""];
+    if let Some(efforts) = report.efforts.get(model).filter(|list| !list.is_empty()) {
+        choices.extend(efforts.iter().map(String::as_str));
+    } else {
+        choices.extend(["low", "medium", "high", "xhigh"]);
+    }
+    choices
+}
+pub(super) fn model_options(ui: &mut Ui, task: &mut Task, report: &crate::codex::Report) {
     let models = &report.models;
-    let levels = |model: &str| {
-        let mut choices = vec![""];
-        if let Some(efforts) = report.efforts.get(model).filter(|list| !list.is_empty()) {
-            choices.extend(efforts.iter().map(String::as_str));
-        } else {
-            choices.extend(["low", "medium", "high", "xhigh"]);
-        }
-        choices
-    };
+    let levels = |model: &str| effort_choices(report, model);
     let before = task.model.clone();
-    let secondary = task.agent.model.clone();
-    ui.label("작업 이름");
-    ui.text_edit_singleline(&mut task.name);
-    ui.horizontal(|ui| {
-        e::ComboBox::from_label("모델")
+    ui.columns(2, |columns| {
+        let ui = &mut columns[0];
+        ui.label(muted("메인 에이전트 모델"));
+        e::ComboBox::from_id_salt("main-model")
+            .width(ui.available_width())
             .selected_text(if task.model.is_empty() {
                 "Codex 기본값"
             } else {
@@ -53,7 +77,10 @@ fn options(ui: &mut Ui, task: &mut Task, report: &crate::codex::Report) {
         if before != task.model && !levels(&task.model).contains(&task.effort.as_str()) {
             task.effort.clear();
         }
-        e::ComboBox::from_label("추론")
+        let ui = &mut columns[1];
+        ui.label(muted("메인 에이전트 추론 수준"));
+        e::ComboBox::from_id_salt("main-effort")
+            .width(ui.available_width())
             .selected_text(if task.effort.is_empty() {
                 "기본값"
             } else {
@@ -69,73 +96,83 @@ fn options(ui: &mut Ui, task: &mut Task, report: &crate::codex::Report) {
                 }
             });
     });
-    ui.collapsing("에이전트와 작업 초기화", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut task.agent.style, "single".into(), "단일 에이전트");
-            ui.selectable_value(
-                &mut task.agent.style,
-                "delegated".into(),
-                "서브에이전트에 위임",
-            );
-        });
-        if task.agent.style == "delegated" {
-            e::ComboBox::from_label("서브에이전트 모델")
-                .selected_text(if task.agent.model.is_empty() {
-                    "메인과 동일"
+}
+pub(super) fn advanced(ui: &mut Ui, task: &mut Task, report: &crate::codex::Report, project: bool) {
+    let secondary = task.agent.model.clone();
+    let models = &report.models;
+    let levels = |model: &str| effort_choices(report, model);
+    ui.label(muted("작업 스타일"));
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut task.agent.style, "single".into(), "단일 에이전트");
+        ui.selectable_value(
+            &mut task.agent.style,
+            "delegated".into(),
+            "서브에이전트에 위임",
+        );
+    });
+    if task.agent.style == "delegated" {
+        e::ComboBox::from_label("서브에이전트 모델")
+            .selected_text(if task.agent.model.is_empty() {
+                "메인과 동일"
+            } else {
+                &task.agent.model
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut task.agent.model, String::new(), "메인과 동일");
+                for name in models {
+                    ui.selectable_value(&mut task.agent.model, name.clone(), name);
+                }
+            });
+        if secondary != task.agent.model {
+            task.agent.effort.clear();
+        }
+        e::ComboBox::from_label("추론 수준")
+            .selected_text(&task.agent.effort)
+            .show_ui(ui, |ui| {
+                for level in levels(if task.agent.model.is_empty() {
+                    &task.model
                 } else {
                     &task.agent.model
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut task.agent.model, String::new(), "메인과 동일");
-                    for name in models {
-                        ui.selectable_value(&mut task.agent.model, name.clone(), name);
-                    }
-                });
-            if secondary != task.agent.model {
-                task.agent.effort.clear();
-            }
-            e::ComboBox::from_label("추론 수준")
-                .selected_text(&task.agent.effort)
-                .show_ui(ui, |ui| {
-                    for level in levels(if task.agent.model.is_empty() {
-                        &task.model
-                    } else {
-                        &task.agent.model
-                    }) {
-                        ui.selectable_value(
-                            &mut task.agent.effort,
-                            level.into(),
-                            if level.is_empty() { "기본값" } else { level },
-                        );
-                    }
-                });
-            let mut limit = task.agent.max_concurrent.unwrap_or_default();
-            if ui
-                .add(
-                    e::DragValue::new(&mut limit)
-                        .prefix("동시 실행 한도 ")
-                        .range(0..=999),
-                )
-                .changed()
-            {
-                task.agent.max_concurrent = (limit > 0).then_some(limit);
-            }
-            ui.label(muted("0은 Codex 기본 한도를 따릅니다."));
+                }) {
+                    ui.selectable_value(
+                        &mut task.agent.effort,
+                        level.into(),
+                        if level.is_empty() { "기본값" } else { level },
+                    );
+                }
+            });
+        let mut limit = task.agent.max_concurrent.unwrap_or_default();
+        if ui
+            .add(
+                e::DragValue::new(&mut limit)
+                    .prefix("동시 실행 한도 ")
+                    .range(0..=999),
+            )
+            .changed()
+        {
+            task.agent.max_concurrent = (limit > 0).then_some(limit);
         }
+        ui.label(muted("0은 Codex 기본 한도를 따릅니다."));
+    }
+    if project {
         ui.label("기본 기준 브랜치");
-        ui.text_edit_singleline(&mut task.base);
-        ui.label("Startup 스크립트 상대 경로");
-        ui.text_edit_singleline(&mut task.startup);
-        ui.checkbox(&mut task.manual, "자동 초기화 끄기");
-        if ui.button("기본 설정으로 초기화").clicked() {
-            task.model.clear();
-            task.effort.clear();
-            task.agent = Default::default();
-            task.base.clear();
-            task.startup.clear();
-            task.manual = false;
-        }
-    });
+        ui.add(
+            e::TextEdit::singleline(&mut task.base)
+                .hint_text("HEAD")
+                .desired_width(f32::INFINITY),
+        );
+    }
+    ui.label("Startup 스크립트 상대 경로");
+    ui.text_edit_singleline(&mut task.startup);
+    ui.checkbox(&mut task.manual, "자동 초기화 끄기");
+    if ui.button("기본 설정으로 초기화").clicked() {
+        task.model.clear();
+        task.effort.clear();
+        task.agent = Default::default();
+        task.base.clear();
+        task.startup.clear();
+        task.manual = false;
+    }
 }
 
 impl Workspace {
@@ -222,7 +259,12 @@ impl Workspace {
         if self.creating.is_some() {
             return;
         }
-        let state = &self.trees[self.index];
+        let active = &self.trees[self.index];
+        let state = self
+            .trees
+            .iter()
+            .find(|s| s.tree.root == active.tree.project)
+            .unwrap_or(active);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -239,17 +281,24 @@ impl Workspace {
         };
         self.tools.branches = git::branches(&state.tree.project).unwrap_or_default();
         self.dialog = Some(Dialog::Create {
-            branch: format!("task/{stamp}"),
+            branch: format!(
+                "task/{}-{:08x}",
+                chrono::Local::now().format("%Y-%m-%d"),
+                stamp as u32
+            ),
             base: if task.base.is_empty() {
                 "HEAD".into()
             } else {
                 task.base.clone()
             },
             task,
+            purpose: String::new(),
             prompt: String::new(),
             images: vec![],
         });
-        self.monitor.refresh();
+        if self.directory.is_some() {
+            self.monitor.refresh();
+        }
     }
     pub(super) fn launch(
         &mut self,
@@ -310,7 +359,10 @@ impl Workspace {
         self.start(kind, cmd, ctx)?;
         if kind == Kind::Codex {
             self.trees[self.index].validated = false;
+            self.trees[self.index].verify = None;
+            self.trees[self.index].resume_error = None;
             self.trees[self.index].bridge = bridge;
+            self.trees[self.index].live = None;
             self.trees[self.index].reopen = false;
         }
         if kind == Kind::Codex && !resume {
@@ -324,8 +376,37 @@ impl Workspace {
         Ok(())
     }
     fn apply(&mut self, action: Dialog, ctx: &e::Context) -> Result<()> {
+        if let Dialog::Forget(path) = &action {
+            anyhow::ensure!(
+                !self.saved.projects.contains(path) && self.saved.tasks.contains_key(path),
+                "작업 기록이 변경되었습니다."
+            );
+            if let Some(i) = self.trees.iter().position(|t| &t.tree.root == path) {
+                let t = &self.trees[i];
+                anyhow::ensure!(
+                    t.tree.root != t.tree.project && !git::registered(&t.tree)?,
+                    "Worktree가 다시 연결되었습니다. 삭제 내용을 다시 확인해 주세요."
+                );
+                self.trees.remove(i);
+                if self.index >= i {
+                    self.index = self.index.saturating_sub(1);
+                }
+            } else {
+                anyhow::ensure!(
+                    !path.join(".git").try_exists()?,
+                    "Git 연결이 복구되었습니다. 프로젝트를 다시 열어 주세요."
+                );
+            }
+            self.saved.tasks.remove(path);
+            if self.saved.selected == *path {
+                self.saved.selected.clear();
+            }
+            self.dirty = true;
+            return Ok(());
+        }
         let state = &mut self.trees[self.index];
         match action {
+            Dialog::Forget(_) => unreachable!(),
             Dialog::Stop(kind) => {
                 state.terminals.remove(&kind);
                 if kind == Kind::Codex {
@@ -341,18 +422,38 @@ impl Workspace {
                 task.blocked = state.task.blocked;
                 state.task = task;
             }
-            Dialog::Remove { discard, .. } => {
+            Dialog::Remove {
+                root,
+                branch,
+                discard,
+                ..
+            } => {
                 anyhow::ensure!(
-                    !state.terminals.values().any(|term| !term.closed),
-                    "터미널을 먼저 종료해 주세요."
+                    state.tree.root == root && state.tree.branch == branch,
+                    "선택한 작업이 변경되었습니다. 삭제 내용을 다시 확인해 주세요."
                 );
                 anyhow::ensure!(
-                    !state.startup.as_ref().is_some_and(|s| s.status.is_none()),
-                    "초기화 스크립트를 먼저 중지해 주세요."
+                    !self.saved.projects.iter().any(|p| p.starts_with(&root))
+                        && !self
+                            .trees
+                            .iter()
+                            .any(|t| t.tree.root != root && t.tree.root.starts_with(&root)),
+                    "다른 프로젝트나 작업을 포함한 폴더는 삭제할 수 없습니다."
                 );
-                if state.tree.root.exists() {
-                    git::remove(&state.tree, discard)?;
+                let state = &mut self.trees[self.index];
+                git::check_remove(&state.tree, discard)?;
+                if let Some(job) = &mut state.startup {
+                    job.stop();
                 }
+                state.reopen = false;
+                state.bridge = None;
+                state.terminals.clear();
+                state.live = None;
+                state.pending = None;
+                state.verify = None;
+                state.preparing = None;
+                self.dirty = true;
+                git::remove(&state.tree, discard)?;
                 self.saved.tasks.remove(&state.tree.root);
                 let project = state.tree.project.clone();
                 self.trees.remove(self.index);
@@ -369,6 +470,7 @@ impl Workspace {
                 branch,
                 base,
                 mut task,
+                purpose,
                 prompt,
                 images,
             } => {
@@ -386,6 +488,7 @@ impl Workspace {
                         branch,
                         base,
                         task,
+                        purpose,
                         prompt,
                         images,
                     },
@@ -416,12 +519,17 @@ impl Workspace {
         };
         if let Dialog::Create {
             mut task,
+            purpose,
             prompt,
             images,
             ..
         } = action
         {
+            let prompt = request_text(&purpose, &prompt);
             task.name = task.name.trim().to_owned();
+            if task.name.is_empty() {
+                task.name = git::branch(&root).unwrap_or_default();
+            }
             task.draft = prompt.clone();
             self.saved.tasks.insert(root.clone(), task);
             if let Err(err) = self.open(&root) {
@@ -432,9 +540,7 @@ impl Workspace {
             if let Some(saved) = self.saved.tasks.get(&root) {
                 state.task = saved.clone();
             }
-            if !prompt.trim().is_empty() || !images.is_empty() {
-                state.pending = Some((prompt, images));
-            }
+            state.pending = Some((prompt, images));
             let blocked = state.task.blocked;
             self.persist();
             if blocked && let Err(err) = self.start_script(ctx) {
@@ -448,143 +554,193 @@ impl Workspace {
         };
         let mut submit = false;
         let mut cancel = false;
-        let modal = e::Modal::new("task-dialog".into()).show(ctx, |ui| {
-            ui.set_width(430.);
-            let accept = e::ScrollArea::vertical()
-                .id_salt("task-options")
-                .max_height(ctx.content_rect().height() - 158.)
-                .show(ui, |ui| match &mut action {
-                    Dialog::Edit(task) => {
-                        ui.heading("작업 설정");
-                        options(ui, task, &self.monitor.report);
-                        ui.label(muted("모델과 추론 수준은 새 대화부터 적용됩니다."));
-                        "저장"
-                    }
-                    Dialog::Stop(kind) => {
-                        ui.heading(format!("{} 터미널 종료", kind.label()));
-                        ui.label("이 터미널의 프로세스와 작성 중인 입력이 종료됩니다.");
-                        "종료"
-                    }
-                    Dialog::Remove { discard, changes } => {
-                        ui.heading("Worktree 정리");
-                        ui.label(self.trees[self.index].tree.root.display().to_string());
-                        if self.trees[self.index].tree.root.exists() {
-                            ui.label(format!(
-                                "변경 파일 {changes}개 · 브랜치 {}",
-                                self.trees[self.index].tree.branch
-                            ));
-                            ui.checkbox(
-                                discard,
-                                "변경·미추적·무시 파일과 연결된 로컬 브랜치까지 삭제",
-                            );
-                            if *discard {
-                                ui.colored_label(RED, "커밋하지 않은 내용은 복구할 수 없습니다.");
-                                "변경 사항 포함 삭제"
-                            } else {
-                                ui.label(
+        let modal = e::Modal::new("task-dialog".into())
+            .frame(Frame::window(&ctx.style()))
+            .show(ctx, |ui| {
+                ui.set_width(if matches!(action, Dialog::Create { .. }) {
+                    488.
+                } else {
+                    448.
+                });
+                ui.set_max_height((ctx.content_rect().height() - 83.).min(750.));
+                ui.spacing_mut().item_spacing.y = 10.;
+                let accept = e::ScrollArea::vertical()
+                    .id_salt("task-options")
+                    .max_height(ctx.content_rect().height() - 158.)
+                    .show(ui, |ui| match &mut action {
+                        Dialog::Edit(task) => {
+                            ui.heading("작업 설정");
+                            options(ui, task, &self.monitor.report);
+                            ui.collapsing("고급 설정", |ui| {
+                                advanced(ui, task, &self.monitor.report, true)
+                            });
+                            ui.label(muted("모델과 추론 수준은 새 대화부터 적용됩니다."));
+                            "저장"
+                        }
+                        Dialog::Stop(kind) => {
+                            ui.heading(format!("{} 터미널 종료", kind.label()));
+                            ui.label("이 터미널의 프로세스와 작성 중인 입력이 종료됩니다.");
+                            "종료"
+                        }
+                        Dialog::Forget(path)=>{
+                            ui.heading("로컬 기록 정리");
+                            ui.label(path.display().to_string());
+                            ui.label("Git 연결이 끊어진 작업입니다. 이 작업의 터미널을 종료하고 앱의 로컬 기록과 초안만 정리합니다. 폴더, 브랜치와 Codex 원본 세션은 보존됩니다.");
+                            "로컬 기록 정리"
+                        }
+                        Dialog::Remove { root,branch,discard, changes } => {
+                            ui.heading("작업 삭제");
+                            ui.label(root.display().to_string());
+                            ui.label("이 작업의 터미널과 시작 스크립트를 종료하고 작업 폴더와 앱의 로컬 기록을 삭제합니다. Codex 원본 세션과 원격 브랜치는 보존됩니다.");
+                            if self.trees[self.index].status(Kind::Codex).active() {
+                                ui.colored_label(RED,"Codex가 작업 중이거나 응답을 기다리고 있습니다. 서버에서 진행 중인 작업이 영향을 받을 수 있습니다.");
+                            }
+                            {
+                                ui.label(format!(
+                                    "변경 파일 {changes}개 · 브랜치 {}",
+                                    branch
+                                ));
+                                ui.checkbox(
+                                    discard,
+                                    "변경·미추적·무시 파일과 연결된 로컬 브랜치까지 삭제",
+                                );
+                                if *discard {
+                                    ui.colored_label(
+                                        RED,
+                                        "커밋하지 않은 내용은 복구할 수 없습니다.",
+                                    );
+                                    "변경 사항 포함 삭제"
+                                } else {
+                                    ui.label(
                                 "남은 변경이나 무시된 파일이 있으면 중단하고 브랜치를 유지합니다.",
                             );
-                                "작업 폴더 삭제"
+                                    "작업 폴더 삭제"
+                                }
                             }
-                        } else {
-                            "로컬 기록만 정리"
                         }
-                    }
-                    Dialog::Create {
-                        branch,
-                        base,
-                        task,
-                        prompt,
-                        images,
-                    } => {
-                        ui.heading("새 작업");
-                        ui.label(muted(
-                            self.trees[self.index].tree.project.display().to_string(),
-                        ));
-                        options(ui, task, &self.monitor.report);
-                        ui.horizontal(|ui| {
-                            ui.label("새 브랜치");
-                            ui.text_edit_singleline(branch);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("기준 브랜치 또는 커밋");
-                            ui.text_edit_singleline(base);
-                            ui.menu_button("목록", |ui| {
-                                e::ScrollArea::vertical().max_height(230.).show(ui, |ui| {
-                                    for name in &self.tools.branches {
-                                        if ui.button(name).clicked() {
-                                            *base = name.clone();
-                                            ui.close();
-                                        }
+                        Dialog::Create {
+                            branch,
+                            base,
+                            task,
+                            purpose,
+                            prompt,
+                            images,
+                        } => {
+                            ui.heading("새 작업");
+                            ui.label(muted(format!(
+                                "{}에서 작업을 시작합니다.",
+                                file_name(&self.trees[self.index].tree.project)
+                            )));
+                            options(ui, task, &self.monitor.report);
+                            ui.label(muted("목적"));
+                            ui.add(
+                                e::TextEdit::multiline(purpose)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY)
+                                    .margin(e::Margin::same(9))
+                                    .hint_text("이 작업으로 어떤 결과를 얻고 싶은지 적어 주세요."),
+                            );
+                            ui.label(muted("요구사항"));
+                            let mut editor = e::TextEdit::multiline(prompt)
+                                .desired_rows(5)
+                                .desired_width(f32::INFINITY)
+                                .margin(e::Margin::same(9))
+                                .hint_text("작업 범위, 지켜야 할 조건, 완료 기준을 적어 주세요.")
+                                .show(ui);
+                            if let Some(dir) = self.directory.as_ref().or(self.fixture_dir.as_ref())
+                                && let Ok(path) = attachments::manifest(dir, &task.attachment_id)
+                            {
+                                ui.horizontal(|ui| {
+                                    let mut added = String::new();
+                                    if let Err(e) = tools::attachment_ui(ui, &path, &mut added) {
+                                        self.error = Some(e.to_string());
+                                    } else if !added.is_empty() {
+                                        use e::text::{CCursor, CCursorRange};
+                                        let end = prompt.chars().count();
+                                        let range = editor
+                                            .state
+                                            .cursor
+                                            .char_range()
+                                            .map_or(end..end, |c| c.as_sorted_char_range());
+                                        let index = range.start;
+                                        let offset = |n| {
+                                            prompt
+                                                .char_indices()
+                                                .nth(n)
+                                                .map_or(prompt.len(), |(i, _)| i)
+                                        };
+                                        prompt.replace_range(
+                                            offset(index)..offset(range.end),
+                                            &added,
+                                        );
+                                        editor.state.cursor.set_char_range(Some(
+                                            CCursorRange::one(CCursor::new(
+                                                index + added.chars().count(),
+                                            )),
+                                        ));
+                                        editor.state.clone().store(ui.ctx(), editor.response.id);
+                                        editor.response.request_focus();
                                     }
                                 });
-                            });
-                        });
-                        let mut editor = e::TextEdit::multiline(prompt)
-                            .desired_rows(5)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Codex에 보낼 첫 요청 · 비워 두면 Worktree만 만듭니다.")
-                            .show(ui);
-                        if let Some(dir) = &self.directory
-                            && let Ok(path) = attachments::manifest(dir, &task.attachment_id)
-                        {
-                            ui.horizontal(|ui| {
-                                let mut added = String::new();
-                                if let Err(e) = tools::attachment_ui(ui, &path, &mut added) {
-                                    self.error = Some(e.to_string());
-                                } else if !added.is_empty() {
-                                    use e::text::{CCursor, CCursorRange};
-                                    let index = editor
-                                        .state
-                                        .cursor
-                                        .char_range()
-                                        .map_or(prompt.chars().count(), |c| c.primary.index);
-                                    let byte = prompt
-                                        .char_indices()
-                                        .nth(index)
-                                        .map_or(prompt.len(), |(i, _)| i);
-                                    prompt.insert_str(byte, &added);
-                                    editor.state.cursor.set_char_range(Some(CCursorRange::one(
-                                        CCursor::new(index + added.chars().count()),
-                                    )));
-                                    editor.state.clone().store(ui.ctx(), editor.response.id);
-                                    editor.response.request_focus();
-                                }
-                            });
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button("이미지 추가").clicked()
-                                && let Some(files) = rfd::FileDialog::new()
-                                    .add_filter("이미지", &["png", "jpg", "jpeg", "webp"])
-                                    .pick_files()
-                            {
-                                images.extend(files);
                             }
-                            if !images.is_empty()
-                                && ui
-                                    .button(format!("이미지 {}개 지우기", images.len()))
-                                    .clicked()
+                            ui.separator();
+                            ui.collapsing("고급 설정", |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.button("이미지 추가").clicked()
+                                        && let Some(files) = rfd::FileDialog::new()
+                                            .add_filter("이미지", &["png", "jpg", "jpeg", "webp"])
+                                            .pick_files()
+                                    {
+                                        images.extend(files);
+                                    }
+                                    if !images.is_empty()
+                                        && ui
+                                            .button(format!("이미지 {}개 지우기", images.len()))
+                                            .clicked()
+                                    {
+                                        images.clear();
+                                    }
+                                });
+                                advanced(ui, task, &self.monitor.report, false);
+                                ui.horizontal(|ui| {
+                                    ui.label("새 브랜치");
+                                    ui.text_edit_singleline(branch);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("기준 브랜치 또는 커밋");
+                                    ui.text_edit_singleline(base);
+                                    ui.menu_button("목록", |ui| {
+                                        e::ScrollArea::vertical().max_height(230.).show(ui, |ui| {
+                                            for name in &self.tools.branches {
+                                                if ui.button(name).clicked() {
+                                                    *base = name.clone();
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+                            });
+                            if purpose.trim().is_empty()
+                                && prompt.trim().is_empty()
+                                && images.is_empty()
                             {
-                                images.clear();
+                                "만들기"
+                            } else {
+                                "만들고 시작"
                             }
-                        });
-                        if prompt.trim().is_empty() && images.is_empty() {
-                            "만들기"
-                        } else {
-                            "만들고 시작"
                         }
-                    }
-                })
-                .inner;
-            if let Some(message) = &self.error {
-                ui.colored_label(RED, message);
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                cancel = ui.button("취소").clicked();
-                submit = ui.button(Text::new(accept).color(MINT)).clicked();
+                    })
+                    .inner;
+                if let Some(message) = &self.error {
+                    ui.colored_label(RED, message);
+                }
+                ui.separator();
+                chrome::actions(ui, |ui| {
+                    submit = chrome::primary(ui, accept).clicked();
+                    cancel = ui.button("취소").clicked();
+                });
             });
-        });
         if submit {
             let before = self.index;
             if let Err(error) = self.apply(action.clone(), ctx) {
@@ -609,6 +765,34 @@ mod tests {
     use super::*;
     use std::{fs, process::Command};
 
+    #[test]
+    fn stale_task_cleanup_keeps_files_and_refuses_reconnected_repository() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("stale");
+        fs::create_dir(&path)?;
+        fs::write(path.join("draft"), "keep")?;
+        let mut ws = Workspace::new(None);
+        ws.saved.tasks.insert(path.clone(), Task::default());
+        let ctx = e::Context::default();
+        let action = Dialog::Forget(path.clone());
+        fs::create_dir(path.join(".git"))?;
+        assert!(ws.apply(action.clone(), &ctx).is_err());
+        assert!(ws.saved.tasks.contains_key(&path));
+        fs::remove_dir(path.join(".git"))?;
+        ws.apply(action, &ctx)?;
+        assert!(!ws.saved.tasks.contains_key(&path));
+        assert_eq!(fs::read_to_string(path.join("draft"))?, "keep");
+        Ok(())
+    }
+    #[test]
+    fn request_preserves_original_sections() {
+        assert_eq!(
+            request_text("  목적입니다 ", "여러 줄\n조건"),
+            "## 목적\n목적입니다\n\n## 요구사항\n여러 줄\n조건"
+        );
+        assert_eq!(request_text("", "내용"), "## 요구사항\n내용");
+        assert_eq!(request_text("  ", " "), "");
+    }
     #[test]
     fn restores_selected_project_and_retains_subrepo_on_refresh() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -701,7 +885,7 @@ fn native_panels_and_task_lifecycle() -> Result<()> {
         for page in [
             tools::Page::Settings,
             tools::Page::Jump,
-            tools::Page::Clone,
+            tools::Page::Project,
             tools::Page::Usage,
             tools::Page::Graph,
         ] {
@@ -715,6 +899,7 @@ fn native_panels_and_task_lifecycle() -> Result<()> {
             branch: "task/test".into(),
             base: "HEAD".into(),
             task: Task::default(),
+            purpose: String::new(),
             prompt: String::new(),
             images: vec![],
         });
@@ -733,9 +918,12 @@ fn native_panels_and_task_lifecycle() -> Result<()> {
     assert_eq!(ws.index, 1);
     let linked = ws.trees[1].tree.root.clone();
     fs::write(linked.join("untracked.txt"), "keep")?;
+    ws.start(Kind::Shell, Kind::Shell.command(), &ctx)?;
     assert!(
         ws.apply(
             Dialog::Remove {
+                root: linked.clone(),
+                branch: "task/test".into(),
                 discard: false,
                 changes: 1
             },
@@ -744,8 +932,11 @@ fn native_panels_and_task_lifecycle() -> Result<()> {
         .is_err()
     );
     assert!(linked.join("untracked.txt").exists());
+    assert!(ws.trees[1].terminals.contains_key(&Kind::Shell));
     ws.apply(
         Dialog::Remove {
+            root: linked.clone(),
+            branch: "task/test".into(),
             discard: true,
             changes: 1,
         },
