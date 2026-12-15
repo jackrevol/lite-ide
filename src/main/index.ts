@@ -511,6 +511,11 @@ app.whenReady().then(() => {
           executable: process.execPath,
           cacheDirectory: join(app.getPath('userData'), 'updates'),
           version: updates!.snapshot().version!,
+          helperScripts: [
+            join(app.getAppPath(), 'resources', 'attachment-mcp.cjs'),
+            join(dirname(require.resolve('@playwright/mcp/package.json')), 'cli.js')
+              .replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'),
+          ],
         })
       } catch (error) {
         await terminals!.cancelUpdateRestore()

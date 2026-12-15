@@ -7,6 +7,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   writeFile,
 } from 'node:fs/promises'
@@ -64,10 +65,15 @@ using System.Reflection;
 public class Fixture {
   public static void Main(string[] args) {
     string directory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-    if (args.Length == 1 && args[0] == "hold") {
+    if (args.Length > 0 && args[0] == "hold") {
       File.WriteAllText(Path.Combine(directory, "holder-ready.txt"), "ready");
       DateTime deadline = DateTime.UtcNow.AddSeconds(20);
       while (!File.Exists(Path.Combine(directory, "holder-release.txt")) && DateTime.UtcNow < deadline) System.Threading.Thread.Sleep(50);
+      return;
+    }
+    if (args.Length > 0 && args[0].EndsWith("attachment-mcp.cjs")) {
+      File.WriteAllText(Path.Combine(directory, "helper-ready.txt"), "ready");
+      System.Threading.Thread.Sleep(20000);
       return;
     }
     if (File.Exists(Path.Combine(directory, "fail.flag"))) Environment.Exit(2);
@@ -157,7 +163,8 @@ public class Fixture {
           await rm(join(directory, 'installed.txt'))
 
           // 메인이 먼저 끝나도 같은 앱 실행 파일을 사용하는 프로세스가 남으면 기다립니다.
-          const holder = spawn(installer, ['hold'], { windowsHide: true, stdio: 'ignore' })
+          const helperScript = join(directory, '한글 helper', 'attachment-mcp.cjs')
+          const holder = spawn(installer, ['hold', helperScript], { windowsHide: true, stdio: 'ignore' })
           const holderExit = once(holder, 'exit')
           const delayedApp = parent()
           try {
@@ -165,6 +172,7 @@ public class Fixture {
             await installAfterExit({
               platform: 'win32', installer, sha256, executable: installer,
               cacheDirectory: join(directory, 'remaining-process-cache'), version: '0.2.0', parentPid: delayedApp.pid!,
+              helperScripts: [helperScript],
             })
             delayedApp.kill()
             await delay(500)
@@ -176,6 +184,30 @@ public class Fixture {
             holder.kill()
             delayedApp.kill()
             await holderExit
+          }
+          await delay(300)
+          await rm(join(directory, 'installed.txt'))
+
+          // daemon에서 따로 실행한 앱 MCP는 정확한 실행 파일과 첫 스크립트 인수로만 식별합니다.
+          const helper = spawn(installer, [helperScript], { windowsHide: true, stdio: 'ignore' })
+          const helperExit = once(helper, 'exit')
+          const helperApp = parent()
+          const helperCache = join(directory, 'helper-cache')
+          try {
+            await waitForFile(join(directory, 'helper-ready.txt'))
+            await installAfterExit({
+              platform: 'win32', installer, sha256, executable: installer, helperScripts: [helperScript],
+              cacheDirectory: helperCache, version: '0.2.0', parentPid: helperApp.pid!,
+            })
+            helperApp.kill()
+            await helperExit
+            assert.equal(await waitForFile(join(directory, 'installed.txt')), '/S --force-run')
+            const worker = (await readdir(helperCache)).find((name) => name.startsWith('install-'))!
+            assert.match(await readFile(join(helperCache, worker, 'install.log'), 'utf8'), /Stopping app helper process/)
+          } finally {
+            helper.kill()
+            helperApp.kill()
+            await helperExit
           }
           await delay(300)
           await rm(join(directory, 'installed.txt'))

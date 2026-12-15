@@ -38,6 +38,11 @@ try {
     [System.Threading.Thread]::Sleep(50)
   }
   if (-not $parent.WaitForExit(300000)) { throw 'App did not exit within five minutes.' }
+  # Codex daemon이 소유한 앱 부속 MCP도 설치된 실행 파일을 사용합니다.
+  # 명시한 스크립트를 첫 인수로 실행한 동일 앱의 도구만 정리합니다.
+  $helperScripts = @([System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $Ready) 'helper-scripts.json')) | ConvertFrom-Json)
+  $executablePattern = '(?:"' + [regex]::Escape($AppExecutable) + '"|' + [regex]::Escape($AppExecutable) + ')'
+  $helperPatterns = @($helperScripts | ForEach-Object { '^' + $executablePattern + '\s+(?:"' + [regex]::Escape($_) + '"|' + [regex]::Escape($_) + ')(?=\s|$)' })
   # 메인 프로세스보다 늦게 종료되는 렌더러와 앱 런타임도 설치 파일을 잠글 수 있습니다.
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
   $filter = "Name = '" + [System.IO.Path]::GetFileName($AppExecutable).Replace("'", "''") + "'"
@@ -45,6 +50,14 @@ try {
   while ($true) {
     $pending = @(Get-CimInstance Win32_Process -Filter $filter | Where-Object { $_.ExecutablePath -eq $AppExecutable })
     if ($pending.Count -eq 0) { break }
+    foreach ($candidate in $pending) {
+      if (-not ($helperPatterns | Where-Object { $candidate.CommandLine -match $_ })) { continue }
+      $current = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $candidate.ProcessId)
+      if (-not $current -or $current.CreationDate -ne $candidate.CreationDate -or $current.ExecutablePath -ne $AppExecutable -or $current.CommandLine -ne $candidate.CommandLine) { continue }
+      Write-InstallLog ('Stopping app helper process: ' + $candidate.ProcessId)
+      $result = Invoke-CimMethod -InputObject $current -MethodName Terminate
+      if ($result.ReturnValue -ne 0) { throw ('Could not stop app helper process: ' + $candidate.ProcessId) }
+    }
     $ids = ($pending | ForEach-Object { [string]$_.ProcessId }) -join ', '
     if ($ids -ne $lastPending) { Write-InstallLog ('Waiting for remaining app processes: ' + $ids); $lastPending = $ids }
     if ([DateTime]::UtcNow -gt $deadline) { throw ('App processes are still running (PID: ' + $ids + '). Close all Lite IDE windows and retry the update.') }
@@ -238,6 +251,7 @@ export async function installAfterExit(options: {
   cacheDirectory: string
   version: string
   parentPid?: number
+  helperScripts?: string[]
 }) {
   const parentPid = options.parentPid ?? process.pid
   if ((await hashFile(options.installer)) !== options.sha256)
@@ -247,6 +261,7 @@ export async function installAfterExit(options: {
   if (options.platform === 'win32') {
     const script = join(directory, 'install.ps1')
     const ready = join(directory, 'ready')
+    await writeFile(join(directory, 'helper-scripts.json'), JSON.stringify(options.helperScripts ?? []), 'utf8')
     await writeFile(script, windowsWorker, 'utf8')
     const powershell = join(
       process.env.SystemRoot ?? 'C:\\Windows',
