@@ -2,12 +2,12 @@ import { memo, useEffect, useRef, useState, type Dispatch, type SetStateAction }
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
+  Activity,
   Check,
   ChevronDown,
   Code2,
   Copy,
   FileCode2,
-  LoaderCircle,
   Terminal,
   Wrench,
 } from 'lucide-react'
@@ -94,7 +94,7 @@ const Message = memo(function Message({ kind, text, detail, status }: AgentMessa
             : text.split('\n')[0]}
         </span>
         {status === 'inProgress' ? (
-          <LoaderCircle className="spinning" size={13} />
+          <Activity size={13} aria-label="실행 중" />
         ) : (
           <ChevronDown size={13} />
         )}
@@ -236,7 +236,7 @@ export const Conversation = memo(function Conversation({ session, visible = true
         ))}
         {session?.status === 'running' && (
           <div className="working-indicator" role="status">
-            <LoaderCircle size={14} className="spinning" />
+            <Activity size={14} aria-hidden="true" />
             Codex가 작업하고 있습니다
           </div>
         )}

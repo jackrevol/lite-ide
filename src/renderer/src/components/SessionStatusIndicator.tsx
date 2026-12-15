@@ -1,8 +1,8 @@
-import { Check, CircleHelp, LoaderCircle, Unplug, Wrench } from 'lucide-react'
+import { Activity, Check, CircleHelp, Unplug, Wrench } from 'lucide-react'
 import type { SessionIndicatorStatus, WorkspaceTaskIndicatorStatus } from '../lib/workspace-sessions'
 
 const icons = {
-  running: LoaderCircle, completed: Check, waiting: CircleHelp, disconnected: Unplug, startup: Wrench,
+  running: Activity, completed: Check, waiting: CircleHelp, disconnected: Unplug, startup: Wrench,
 }
 
 export function SessionStatusIndicator({ status }: { status: WorkspaceTaskIndicatorStatus }) {

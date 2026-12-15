@@ -325,7 +325,6 @@ export function TaskTerminal({
         setExited(event.exitCode)
         callbacks.current.onStatus({ ...ready })
       }
-      readySnapshot.current = { ...ready }
     }
     // 구독 후 스냅샷을 받아, 붙는 동안 발생한 출력을 시퀀스로 병합합니다.
     const unsubscribe = window.desktop.onTerminal((event) => {
@@ -348,9 +347,10 @@ export function TaskTerminal({
       .then((snapshot) => {
         if (disposed) return
         setStarting(false)
-        ready = { ...snapshot }
-        readySnapshot.current = { ...snapshot }
-        if (snapshot.kind === 'codex') void attachmentActions.current.restore(snapshot)
+        // 복원용 출력은 xterm에만 전달하고 작업 상태에 보관하지 않습니다.
+        ready = { ...snapshot, output: '' }
+        readySnapshot.current = ready
+        if (ready.kind === 'codex') void attachmentActions.current.restore(ready)
         term.resize(snapshot.cols, snapshot.rows)
         output.write(snapshot.output)
         output.flush()

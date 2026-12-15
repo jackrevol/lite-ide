@@ -17,6 +17,8 @@ import type {
 } from '../shared/types.ts'
 
 const outputLimit = 2_000_000
+// 작은 PTY 출력마다 전체 기록을 다시 복사하지 않도록 일정량이 쌓이면 정리합니다.
+const outputTrimInterval = 64 * 1024
 
 function agentConfigArgs(input: TaskAgentSettings | undefined): string[] {
   if (input === undefined) return []
@@ -132,6 +134,7 @@ export class TerminalService {
     const terminal = this.terminals.get(id)
     if (!terminal) return null
     const { process: _process, exited: _exited, input: _input, notificationParser: _parser, ...snapshot } = terminal
+    snapshot.output = snapshot.output.slice(-outputLimit)
     return snapshot
   }
 
@@ -234,6 +237,8 @@ export class TerminalService {
           'tui.alternate_screen="always"',
           '--config',
           'tui.fullscreen_transcript=true',
+          '--config',
+          'tui.animations=false',
           // 파일 링크의 경로를 출력해 Lite IDE가 OS 기본 앱으로 열 수 있게 합니다.
           '--config',
           'features.tui_workspace=false',
@@ -326,7 +331,9 @@ export class TerminalService {
     })
     const data = child.onData((chunk) => {
       terminal.notificationParser?.feed(chunk)
-      terminal.output = (terminal.output + chunk).slice(-outputLimit)
+      terminal.output += chunk
+      if (terminal.output.length >= outputLimit + outputTrimInterval)
+        terminal.output = terminal.output.slice(-outputLimit)
       this.emit({
         taskId: input.taskId,
         generation: terminal.generation,

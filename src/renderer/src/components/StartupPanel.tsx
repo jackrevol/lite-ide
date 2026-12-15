@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { LoaderCircle, Play, Square } from 'lucide-react'
+import { Activity, Play, Square } from 'lucide-react'
 import type { StartupSnapshot } from '../../../shared/types'
 
 export function StartupPanel({ workspace, project, snapshot, onSnapshot, onContinue, onError }: {
@@ -32,7 +32,7 @@ export function StartupPanel({ workspace, project, snapshot, onSnapshot, onConti
   return <section className="startup-panel startup-blocked" aria-label="Startup 스크립트">
     <div className="startup-heading">
       <div className="startup-title">
-        {running && <LoaderCircle size={12} className="spinning" />}
+        {running && <Activity size={12} aria-hidden="true" />}
         <span>Startup · {status}{snapshot.exitCode !== undefined ? ` (${snapshot.exitCode})` : ''}</span>
       </div>
       {running ? <button aria-label="Startup 중지" disabled={pending} onClick={() => void perform(() => window.desktop.stopStartup(workspace))}>

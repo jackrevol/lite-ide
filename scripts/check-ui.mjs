@@ -940,7 +940,12 @@ try {
       if (status === 'interrupted') assert.ok((await indicator.getAttribute('title')).includes('작업 중단'))
       if (color) assert.equal(await indicator.evaluate((element) => getComputedStyle(element).color), color)
       const animation = await indicator.locator('svg').evaluate((element) => getComputedStyle(element).animationName)
-      assert.equal(animation, status === 'running' ? 'spin' : 'none')
+      assert.equal(animation, 'none')
+    }
+    if (status === 'running') {
+      const working = page.locator('.working-indicator:visible')
+      assert.equal(await working.innerText(), 'Codex가 작업하고 있습니다')
+      assert.equal(await working.evaluate((element) => element.getAnimations({ subtree: true }).length), 0)
     }
     await firstDelete.waitFor({ state: label === '작업 완료됨' ? 'visible' : 'hidden' })
     assert.equal((await snapshot(first.id)).generation, firstGeneration)
@@ -952,7 +957,7 @@ try {
   assert.equal(await terminalIndicator.locator('svg').evaluate((element) => getComputedStyle(element).animationName), 'none')
   assert.equal(await terminalIndicator.getAttribute('data-state'), 'running')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  console.log('세션 상태 검증 통과: 작업 목록·터미널·세션 탭의 연결 안 됨/작업 중/질문 대기 중/작업 완료됨 네 가지 상태 일치, 실패·중단 상세 보존, 상태별 색상·회전과 동작 줄이기 반영.')
+  console.log('세션 상태 검증 통과: 작업 목록·터미널·세션 탭의 상태와 색상 일치, 실패·중단 상세 보존, 반복 애니메이션 없이 작업 중 표시.')
   // 선택하지 않은 작업도 실시간 상태를 반영합니다.
   for (const [status, label, color] of [
     ['idle', '작업 완료됨', 'rgb(117, 168, 236)'],

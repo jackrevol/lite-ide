@@ -442,7 +442,6 @@
   color: var(--muted-foreground);
 }
 .session-indicator.running { color: #6cb17b; }
-.session-indicator.running > svg { animation: spin 1.2s linear infinite; }
 .session-indicator.completed { color: #75a8ec; }
 .session-indicator.waiting { color: #e5bd46; }
 .session-indicator.startup { color: #7049ad; }

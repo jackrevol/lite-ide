@@ -255,6 +255,29 @@ test('선택하지 않은 Codex 터미널도 OSC9를 수신하고 셸 출력은 
   assert.equal(attention.length, 2)
 })
 
+test('긴 출력 정리 전후에도 터미널 재연결 시 최근 200만 자와 출력 순서를 유지한다', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lite-terminal-history-'))
+  let send: (text: string) => void
+  let exit: (event: { exitCode: number }) => void
+  const factory: PtyFactory = () => ({
+    onData(callback: typeof send) { send = callback; return { dispose() {} } },
+    onExit(callback: typeof exit) { exit = callback; return { dispose() {} } },
+    kill() { exit({ exitCode: 0 }) },
+  } as unknown as IPty)
+  const service = new TerminalService(join(directory, 'resume.json'), () => {}, factory)
+  t.after(async () => { await service.close(); await rm(directory, { recursive: true, force: true }) })
+  const input = { taskId: 'history', workspace: directory, kind: 'shell' as const, cols: 80, rows: 24 }
+  await service.open(input)
+  let history = ''
+  for (const chunk of ['a'.repeat(2_000_000), '한글', 'b'.repeat(65_536), '마지막']) {
+    send!(chunk)
+    history += chunk
+    const snapshot = await service.open(input)
+    assert.equal(snapshot.output, history.slice(-2_000_000))
+  }
+  assert.equal(service.snapshot(input.taskId)?.sequence, 4)
+})
+
 test('터미널은 작업 경로당 하나이며 입력을 에코하지 않고 전환 시 이전 프로세스를 종료한다', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'lite-terminal-'))
   const events: TerminalEvent[] = []
@@ -323,6 +346,7 @@ test('터미널은 작업 경로당 하나이며 입력을 에코하지 않고 �
     assert.ok(!children[0].args.includes('--no-alt-screen'))
     assert.ok(children[0].args.includes('tui.alternate_screen="always"'))
     assert.ok(children[0].args.includes('tui.fullscreen_transcript=true'))
+    assert.ok(children[0].args.includes('tui.animations=false'))
     assert.ok(children[0].args.includes('tui.mouse_scroll_speed=2.0'))
     service.write('one', 'echo once\r')
     assert.deepEqual(children[0].writes, ['echo once\r'])
@@ -355,6 +379,7 @@ test('터미널은 작업 경로당 하나이며 입력을 에코하지 않고 �
     )
     assert.ok(!children[2].args.includes('첫 요청'))
     assert.ok(children[2].args.includes('tui.fullscreen_transcript=true'))
+    assert.ok(children[2].args.includes('tui.animations=false'))
     await assert.rejects(
       service.removeWorkspace(directory, async () => {
         await service.open(input)
