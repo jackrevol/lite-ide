@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { memo, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -19,12 +19,12 @@ import type {
   RequestAnswer,
 } from '../../../shared/types'
 
-function Message({ message }: { message: AgentMessage }) {
+const Message = memo(function Message({ kind, text, detail, status }: AgentMessage) {
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
-  if (message.kind === 'user')
-    return <div className="user-message">{message.text}</div>
-  if (message.kind === 'assistant')
+  if (kind === 'user')
+    return <div className="user-message">{text}</div>
+  if (kind === 'assistant')
     return (
       <article className="assistant-message">
         <div className="message-author">
@@ -34,7 +34,7 @@ function Message({ message }: { message: AgentMessage }) {
             aria-label="응답 복사"
             onClick={() => {
               void navigator.clipboard
-                .writeText(message.text)
+              .writeText(text)
                 .then(() => {
                   setCopied(true)
                   setTimeout(() => setCopied(false), 1500)
@@ -67,7 +67,7 @@ function Message({ message }: { message: AgentMessage }) {
                 ),
             }}
           >
-            {message.text}
+            {text}
           </Markdown>
         </div>
         {error && (
@@ -77,11 +77,11 @@ function Message({ message }: { message: AgentMessage }) {
         )}
       </article>
     )
-  if (message.kind === 'reasoning' && !message.text) return null
+  if (kind === 'reasoning' && !text) return null
   const Icon =
-    message.kind === 'command'
+    kind === 'command'
       ? Terminal
-      : message.kind === 'files'
+      : kind === 'files'
         ? FileCode2
         : Wrench
   return (
@@ -89,23 +89,23 @@ function Message({ message }: { message: AgentMessage }) {
       <summary>
         <Icon size={14} />
         <span>
-          {message.kind === 'reasoning'
+          {kind === 'reasoning'
             ? '작업 계획'
-            : message.text.split('\n')[0]}
+            : text.split('\n')[0]}
         </span>
-        {message.status === 'inProgress' ? (
+        {status === 'inProgress' ? (
           <LoaderCircle className="spinning" size={13} />
         ) : (
           <ChevronDown size={13} />
         )}
       </summary>
       <pre>
-        {message.text}
-        {message.detail ? `\n\n${message.detail}` : ''}
+        {text}
+        {detail ? `\n\n${detail}` : ''}
       </pre>
     </details>
   )
-}
+})
 
 function RequestCard({
   request,
@@ -186,7 +186,7 @@ function RequestCard({
   )
 }
 
-export function Conversation({ session, visible = true, requestDrafts, setRequestDrafts }: { session?: AgentSession; visible?: boolean; requestDrafts: Record<string, Record<string, string>>; setRequestDrafts: Dispatch<SetStateAction<Record<string, Record<string, string>>>> }) {
+export const Conversation = memo(function Conversation({ session, visible = true, requestDrafts, setRequestDrafts }: { session?: AgentSession; visible?: boolean; requestDrafts: Record<string, Record<string, string>>; setRequestDrafts: Dispatch<SetStateAction<Record<string, Record<string, string>>>> }) {
   const scroll = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   useEffect(() => {
@@ -216,7 +216,7 @@ export function Conversation({ session, visible = true, requestDrafts, setReques
           </div>
         )}
         {session?.messages.map((message) => (
-          <Message key={message.id} message={message} />
+          <Message key={message.id} {...message} />
         ))}
         {session?.requests.map((request) => (
           <RequestCard
@@ -253,4 +253,4 @@ export function Conversation({ session, visible = true, requestDrafts, setReques
       </div>
     </div>
   )
-}
+})

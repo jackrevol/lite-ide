@@ -555,7 +555,7 @@ try {
     .getByRole('separator', { name: '프로젝트 패널 크기 조절' })
     .press('ArrowLeft')
   const savedWidths = await panelWidths()
-  await page.reload()
+  await checkUsageReconnect()
   await page
     .getByRole('heading', { name: '작업 터미널을 시작하세요' })
     .waitFor()
@@ -1957,19 +1957,29 @@ async function checkPeriodicTabs() {
   await childTab.waitFor()
   await childTab.click()
   await until(async () => childTab.locator('.session-indicator.completed').count(), '완료한 자식 탭 초기 관찰')
-  await app.evaluate(({ ipcMain }) => {
+  await app.evaluate(({ ipcMain, BrowserWindow }) => {
     globalThis.periodicSessionsHandler = ipcMain._invokeHandlers.get('codex:sessions')
+    globalThis.periodicObserveHandler = ipcMain._invokeHandlers.get('codex:observe-sessions')
     globalThis.periodicSessionCalls = 0
+    globalThis.periodicSessionLists = 0
     ipcMain.removeHandler('codex:sessions')
     ipcMain.handle('codex:sessions', async (event, ...args) => {
+      globalThis.periodicSessionLists++
+      return globalThis.periodicSessionsHandler(event, ...args)
+    })
+    ipcMain.removeHandler('codex:observe-sessions')
+    ipcMain.handle('codex:observe-sessions', async (event, workspace) => {
       const background = globalThis.periodicBackgroundSession
-      if (background && args[0] === background.workspace) {
+      if (background && workspace === background.workspace) {
         globalThis.periodicBackgroundObserved = true
-        return [{ ...background, status: 'completed', updatedAt: background.updatedAt + 1 }]
+        BrowserWindow.getAllWindows()[0].webContents.send('codex:session', {
+          ...background, status: 'completed', updatedAt: background.updatedAt + 1,
+        })
+        return
       }
-      const result = await globalThis.periodicSessionsHandler(event, ...args)
-      if (args[0]) globalThis.periodicSessionCalls++
-      return result
+      const result = await globalThis.periodicObserveHandler(event, workspace)
+      if (result !== undefined) throw new Error('세션 관찰 응답에 전체 기록이 포함됐습니다.')
+      globalThis.periodicSessionCalls++
     })
   })
   try {
@@ -1996,6 +2006,7 @@ async function checkPeriodicTabs() {
       globalThis.periodicTabObserver.observe(list, { attributes: true, childList: true, subtree: true, characterData: true })
     })
     await until(() => app.evaluate(() => globalThis.periodicSessionCalls >= 2), '실제 4초 세션 주기 조회 2회')
+    assert.equal(await app.evaluate(() => globalThis.periodicSessionLists), 0)
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const measured = await page.evaluate(() => {
       clearInterval(globalThis.periodicTabTimer)
@@ -2123,7 +2134,11 @@ async function checkPeriodicTabs() {
     await app.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler('codex:sessions')
       ipcMain.handle('codex:sessions', globalThis.periodicSessionsHandler)
+      ipcMain.removeHandler('codex:observe-sessions')
+      ipcMain.handle('codex:observe-sessions', globalThis.periodicObserveHandler)
       delete globalThis.periodicSessionsHandler
+      delete globalThis.periodicObserveHandler
+      delete globalThis.periodicSessionLists
       delete globalThis.periodicBackgroundSession
       delete globalThis.periodicBackgroundObserved
     })
@@ -2426,6 +2441,34 @@ async function checkRepositoryFailure(first, second) {
     await page.locator('.task-row').and(page.getByTitle(first.path, { exact: true })).click()
     await readyTerminal()
   }
+}
+
+async function checkUsageReconnect() {
+  await app.evaluate(({ ipcMain }) => {
+    const original = ipcMain._invokeHandlers.get('codex:status')
+    globalThis.usageReconnectTest = { original, calls: 0 }
+    ipcMain.removeHandler('codex:status')
+    ipcMain.handle('codex:status', (event) => {
+      if (++globalThis.usageReconnectTest.calls === 1)
+        return { connected: false, authenticated: false, models: [] }
+      return original(event)
+    })
+  })
+  try {
+    await page.reload()
+    const usage = page.getByRole('region', { name: 'Codex 사용량 한도', exact: true })
+    await usage.getByText('연결 후 한도를 확인할 수 있습니다.', { exact: true }).waitFor()
+    await usage.getByRole('button', { name: '사용량 새로고침', exact: true }).click()
+    await usage.getByRole('progressbar', { name: '1주 남은 사용량', exact: true }).waitFor()
+    assert.equal(await app.evaluate(() => globalThis.usageReconnectTest.calls), 2)
+  } finally {
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('codex:status')
+      ipcMain.handle('codex:status', globalThis.usageReconnectTest.original)
+      delete globalThis.usageReconnectTest
+    })
+  }
+  console.log('사용량 재연결 검증 통과: 연결 확인 실패 후 사용량 새로고침으로 재연결하고 주간 한도를 표시합니다.')
 }
 
 async function checkNewTaskModelRefresh() {

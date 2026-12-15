@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { dirname } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { pathKey, workspaceContains } from './git.ts'
 import { CodexClient, type RpcMessage } from './codex-client.ts'
 import { isFinishedSession } from '../shared/session-tabs.ts'
@@ -408,12 +409,13 @@ export class AgentService {
       }
     })().catch((error: unknown) => {
       if (cancelled()) return
+      const message = error instanceof Error ? error.message : String(error)
       for (const session of this.sessions.values()) {
         if (
           pathKey(session.workspace) !== key || !session.threadId ||
-          !this.externalThreads.has(session.threadId)
+          !this.externalThreads.has(session.threadId) || session.observationError === message
         ) continue
-        session.observationError = error instanceof Error ? error.message : String(error)
+        session.observationError = message
         this.publish(session, false)
       }
       throw error
@@ -891,6 +893,7 @@ export class AgentService {
       if (this.closed || this.sessions.get(id) !== session) return
       if (!this.externalThreads.has(session.threadId!))
         this.loadedThreads.add(session.threadId!)
+      const previous = { ...session }
       this.updateSubagentMetadata(session, thread)
       // 조회 중 수신한 실시간 메시지와 상태가 과거 스냅샷으로 덮이지 않게 합니다.
       const unchanged = revision === this.revisions.get(id)
@@ -901,14 +904,14 @@ export class AgentService {
         }),
       )
       const live = new Map(session.messages.map((item) => [item.id, item]))
-      session.messages = [
+      const historyIds = new Set(history.map((item) => item.id))
+      const messages = [
         ...history.map(
           (item) => (unchanged ? item : live.get(item.id)) ?? item,
         ),
-        ...session.messages.filter(
-          (item) => !history.some((entry) => entry.id === item.id),
-        ),
+        ...session.messages.filter((item) => !historyIds.has(item.id)),
       ]
+      if (!isDeepStrictEqual(previous.messages, messages)) session.messages = messages
       const lastTurn = record(list(thread.turns).at(-1))
       if (session.turnId === previousTurnId)
         session.turnId = string(lastTurn.id) || session.turnId
@@ -968,14 +971,16 @@ export class AgentService {
       for (const turn of list(thread.turns))
         for (const item of list(record(turn).items))
           this.trackSubagents(session, record(item), knownThreads)
-      this.publish(session, false)
+      if (!this.revisions.has(id) || !isDeepStrictEqual(previous, session)) this.publish(session, false)
     })()
       .catch((error: unknown) => {
         if (this.closed || this.sessions.get(id) !== session ||
           this.deletionBlocked(session.workspace, id)) return
-        session.observationError =
-          error instanceof Error ? error.message : String(error)
-        this.publish(session, false)
+        const message = error instanceof Error ? error.message : String(error)
+        if (!this.revisions.has(id) || session.observationError !== message) {
+          session.observationError = message
+          this.publish(session, false)
+        }
         throw error
       })
       .finally(() => this.inspections.delete(id))

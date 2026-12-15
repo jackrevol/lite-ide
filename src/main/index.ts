@@ -571,6 +571,9 @@ app.whenReady().then(() => {
       await agents!.observeWorkspace(requireWorkspace(workspace))
     return agents!.all()
   })
+  ipcMain.handle('codex:observe-sessions', (_event, workspace: unknown) =>
+    agents!.observeWorkspace(requireWorkspace(workspace)),
+  )
   ipcMain.handle('codex:send', async (_event, input: SendMessage) => {
     if (updates?.snapshot().status === 'installing')
       throw new Error('업데이트 설치를 시작하고 있습니다.')

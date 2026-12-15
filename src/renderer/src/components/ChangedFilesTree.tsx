@@ -1,10 +1,10 @@
-import { useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, FileCode2, Folder, FolderOpen } from 'lucide-react'
 import type { ChangedFile } from '../../../shared/types'
 import { buildFileTree, type FileTreeNode } from '../lib/file-tree'
 import { WorktreeEntryMenu } from './WorktreeEntryMenu'
 
-export function ChangedFilesTree({ files, query, workspace, selected, onSelect, onError }: {
+export const ChangedFilesTree = memo(function ChangedFilesTree({ files, query, workspace, selected, onSelect, onError }: {
   files: ChangedFile[]
   query: string
   workspace: string
@@ -14,7 +14,7 @@ export function ChangedFilesTree({ files, query, workspace, selected, onSelect, 
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, string[]>>({})
   const tree = useRef<HTMLUListElement>(null)
-  const nodes = buildFileTree(files, query)
+  const nodes = useMemo(() => buildFileTree(files, query), [files, query])
   const toggle = (path: string, close?: boolean) => setCollapsed((previous) => {
     const paths = previous[workspace] ?? []
     return { ...previous, [workspace]: (close ?? !paths.includes(path))
@@ -52,4 +52,4 @@ export function ChangedFilesTree({ files, query, workspace, selected, onSelect, 
       {nodes.map((node) => render(node, 0))}
     </WorktreeEntryMenu>
   )
-}
+})

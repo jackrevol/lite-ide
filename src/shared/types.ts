@@ -236,6 +236,7 @@ export interface DesktopApi {
   codexUsageHistory(): Promise<CodexUsageHistory>
   onCodexUsageChanged(listener: () => void): () => void
   listSessions(workspace?: string): Promise<AgentSession[]>
+  observeSessions(workspace: string): Promise<void>
   sendMessage(input: SendMessage): Promise<void>
   interruptSession(sessionId: string): Promise<void>
   inspectSubagent(sessionId: string): Promise<void>

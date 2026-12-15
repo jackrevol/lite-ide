@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { Check, GitBranch, GitCompareArrows, LoaderCircle, RefreshCw, Search } from 'lucide-react'
 import type { RepositorySnapshot, SubRepository } from '../../../shared/types'
 import { ChangedFilesTree } from './ChangedFilesTree'
 import { Button } from './ui/button'
 import { TabsPrimitive as Tabs } from './ui/tabs'
 
-export function RepositoryChanges({
+export const RepositoryChanges = memo(function RepositoryChanges({
   visible, workspace, branch, repository, loading, selected, onSelect, onError, refresh, onRefresh,
 }: {
   visible: boolean
@@ -16,7 +16,7 @@ export function RepositoryChanges({
   selected: string
   onSelect: (path: string) => void
   onError: (cause: unknown) => void
-  refresh: number
+  refresh?: number
   onRefresh: () => void
 }) {
   const [subRepositories, setSubRepositories] = useState<SubRepository[]>([])
@@ -34,12 +34,17 @@ export function RepositoryChanges({
       setError('')
       return
     }
-    if (!visible || lastRefresh.current === refresh) return
+    if (!visible || refresh === undefined || lastRefresh.current === refresh) return
     let disposed = false
     void window.desktop.readSubRepositories(workspace).then((result) => {
       if (disposed) return
       lastRefresh.current = refresh
-      setSubRepositories(result)
+      setSubRepositories((previous) => previous.length === result.length && previous.every((repo, index) => {
+        const next = result[index]
+        return repo.path === next.path && repo.totalChanges === next.totalChanges && repo.error === next.error &&
+          repo.changes.length === next.changes.length && repo.changes.every((file, fileIndex) =>
+            file.path === next.changes[fileIndex].path && file.status === next.changes[fileIndex].status)
+      }) ? previous : result)
       setActiveRepository((previous) => result.some((repo) => repo.path === previous) ? previous : '')
       setError('')
     }).catch((cause) => {
@@ -136,4 +141,4 @@ export function RepositoryChanges({
       </div>
     )}
   </div>
-}
+})

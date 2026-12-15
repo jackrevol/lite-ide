@@ -106,6 +106,7 @@ const api: DesktopApi = {
     }
   },
   listSessions: (workspace) => ipcRenderer.invoke('codex:sessions', workspace),
+  observeSessions: (workspace) => ipcRenderer.invoke('codex:observe-sessions', workspace),
   sendMessage: (input) => ipcRenderer.invoke('codex:send', input),
   interruptSession: (id) => ipcRenderer.invoke('codex:interrupt', id),
   inspectSubagent: (id) => ipcRenderer.invoke('codex:subagent-inspect', id),

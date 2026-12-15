@@ -88,9 +88,11 @@ function UsageWindow({
 export function CodexUsagePanel({
   connection,
   connecting,
+  onReconnect,
 }: {
   connection: CodexStatus
   connecting: boolean
+  onReconnect: () => Promise<void>
 }) {
   const [usage, setUsage] = useState<CodexUsage | null>(null)
   const [busy, setBusy] = useState(true)
@@ -203,9 +205,10 @@ export function CodexUsagePanel({
               ? `마지막 조회 ${new Date(updatedAt).toLocaleTimeString('ko-KR')}`
               : '사용량 새로고침'
           }
-          disabled={available && busy}
+          disabled={connecting || (available && busy)}
           onClick={() => {
             if (available) refresh.current()
+            else void onReconnect()
             setHistoryRefresh((value) => value + 1)
           }}
         >

@@ -577,7 +577,7 @@ test('CLI 세션과 순서가 섞인 자식 계층을 읽기 전용으로 발견
   await assert.rejects(service.interrupt(observedChild.id), /Codex 터미널/)
 })
 
-test('반복 관측에서 과거 spawn 기록이 완료한 자식의 상태와 이름을 되돌리지 않는다', async (t) => {
+test('반복 관측에서 변경된 세션만 발행하고 과거 spawn 기록으로 상태를 되돌리지 않는다', async (t) => {
   const { service, emitted } = await setup(t)
   const workspace = (await service.all())[0].workspace
   const root = {
@@ -599,8 +599,12 @@ test('반복 관측에서 과거 spawn 기록이 완료한 자식의 상태와 �
   assert.equal(observed.title, '현재 이름')
   emitted.length = 0
   for (let index = 0; index < 3; index++) await service.observeWorkspace(workspace)
-  const changes = emitted.filter((session) => session.id === observed.id).map((session) => ({ status: session.status, title: session.title }))
-  assert.ok(changes.every((session) => session.status === 'completed' && session.title === '현재 이름'), JSON.stringify(changes))
+  assert.deepEqual(emitted, [])
+  child.agentNickname = '같은 초에 변경된 이름'
+  await service.observeWorkspace(workspace)
+  assert.deepEqual(emitted.map(({ id, status, title }) => ({ id, status, title })), [
+    { id: observed.id, status: 'completed', title: child.agentNickname },
+  ])
 })
 
 test('최초 복원한 자식은 전체 이력의 완료 상태를 보존하고 이후 실시간 재시작도 반영한다', async (t) => {

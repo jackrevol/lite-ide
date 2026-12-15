@@ -94,7 +94,9 @@ export function App() {
   const [ready, setReady] = useState(false)
   const [opening, setOpening] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const refreshChanges = useCallback(() => setRefresh((value) => value + 1), [])
   const [error, setError] = useState('')
+  const reportError = useCallback((cause: unknown) => setError(errorText(cause)), [])
   const [connection, setConnection] = useState<CodexStatus>({
     connected: false,
     authenticated: false,
@@ -177,7 +179,7 @@ export function App() {
   const [sessionError, setSessionError] = useState('')
   const [mountedSessions, setMountedSessions] = useState<string[]>([])
   const [sessionDrafts, setSessionDrafts] = useState<Record<string, string>>({})
-  const sessionInspections = useRef(new Map<string, { result: Promise<AgentSession[]>; completedAt?: number }>())
+  const sessionInspections = useRef(new Map<string, { result: Promise<void>; completedAt?: number }>())
   const [sessionTabRetentionDays, setSessionTabRetentionDays] = useState(0)
   const [sessionTabNow, setSessionTabNow] = useState(Date.now)
   const visibleSessions = workspaceSessions(Object.values(sessions), current?.path ?? '', window.desktop.platform)
@@ -266,21 +268,13 @@ export function App() {
           const previous = sessionInspections.current.get(path)
           if (previous && (previous.completedAt === undefined || (!periodic && Date.now() - previous.completedAt < 4000)))
             return previous.result
-          const result = window.desktop.listSessions(path)
-          const inspection: { result: Promise<AgentSession[]>; completedAt?: number } = { result }
+          const result = window.desktop.observeSessions(path)
+          const inspection: { result: Promise<void>; completedAt?: number } = { result }
           sessionInspections.current.set(path, inspection)
           void result.then(() => { inspection.completedAt = Date.now() }, () => { inspection.completedAt = Date.now() })
           return result
         }))
         if (!disposed) {
-          setSessions((previous) => {
-            const next = { ...previous }
-            const found = results.flatMap((result) => result.status === 'fulfilled' ? result.value : [])
-            for (const session of found) {
-              if (!next[session.id] || next[session.id].updatedAt <= session.updatedAt) next[session.id] = session
-            }
-            return next
-          })
           const failed = results[paths.indexOf(current?.path ?? '')]
           setSessionError(failed?.status === 'rejected' ? errorText(failed.reason) : '')
         }
@@ -394,9 +388,14 @@ export function App() {
   }, [reconnect])
   useEffect(() => {
     if (!ready) return
-    const timer = setInterval(() => setRefresh((value) => value + 1), 10000)
-    return () => clearInterval(timer)
-  }, [ready])
+    const refreshIfVisible = () => { if (!document.hidden) refreshChanges() }
+    const timer = setInterval(refreshIfVisible, 10000)
+    document.addEventListener('visibilitychange', refreshIfVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshIfVisible)
+    }
+  }, [ready, refreshChanges])
   useEffect(() => {
     const directory = current?.path || project?.path
     if (!ready || !directory || repositoryRefreshes.current.get(directory) === refresh) return
@@ -465,13 +464,13 @@ export function App() {
       taskId: task.id,
     }))
   }
-  function openDiff(path: string) {
+  const openDiff = useCallback((path: string) => {
     if (!current) return
     const id = `diff:${current.id}:${path}`
     setDiffTabs((previous) => previous.some((tab) => tab.id === id) ? previous : [...previous, { id, taskId: current.id, path, workspace: current.path, project: current.project }])
     setSelectedTabs((previous) => ({ ...previous, [current.id]: id }))
     setSelectedFiles((previous) => ({ ...previous, [current.path]: path }))
-  }
+  }, [current])
   function closeDiff(id: string) {
     setDiffTabs((previous) => previous.filter((tab) => tab.id !== id))
     diffRefreshes.current.delete(id)
@@ -923,6 +922,7 @@ export function App() {
                 <CodexUsagePanel
                   connection={connection}
                   connecting={connecting}
+                  onReconnect={reconnect}
                 />
                 <div className="sidebar-bottom">
                   <button
@@ -1075,14 +1075,13 @@ export function App() {
                     loading={!Object.hasOwn(worktreeRepositories, task.path)}
                     selected={selectedFiles[task.path] ?? ''}
                     onSelect={openDiff}
-                    onError={(cause) => setError(errorText(cause))}
-                    refresh={refresh}
-                    onRefresh={() => setRefresh((value) => value + 1)}
+                    onError={reportError}
+                    refresh={task.id === current?.id ? refresh : undefined}
+                    onRefresh={refreshChanges}
                   />
                 ))}
                 {!current && <RepositoryChanges visible workspace="" repository={emptyRepository} loading={false}
-                  selected="" onSelect={openDiff} onError={(cause) => setError(errorText(cause))}
-                  refresh={refresh} onRefresh={() => setRefresh((value) => value + 1)} />}
+                  selected="" onSelect={openDiff} onError={reportError} onRefresh={refreshChanges} />}
                 <footer className="changes-footer">
                   <span
                     className={`connection-dot ${connection.connected && connection.authenticated ? 'online' : ''}`}
