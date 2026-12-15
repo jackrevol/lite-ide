@@ -14,9 +14,12 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
+import { once } from 'node:events'
 import {
   installAfterExit,
   installErrorFile,
+  installErrorHistoryFile,
+  takeInstallError,
   startMacInstallWorker,
 } from './update-installer.ts'
 
@@ -60,7 +63,16 @@ using System.IO;
 using System.Reflection;
 public class Fixture {
   public static void Main(string[] args) {
-    File.WriteAllText(Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "installed.txt"), String.Join(" ", args));
+    string directory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+    if (args.Length == 1 && args[0] == "hold") {
+      File.WriteAllText(Path.Combine(directory, "holder-ready.txt"), "ready");
+      DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+      while (!File.Exists(Path.Combine(directory, "holder-release.txt")) && DateTime.UtcNow < deadline) System.Threading.Thread.Sleep(50);
+      return;
+    }
+    if (File.Exists(Path.Combine(directory, "fail.flag"))) Environment.Exit(2);
+    File.WriteAllText(Path.Combine(directory, "installed.txt"), String.Join(" ", args));
+    File.WriteAllText(Path.Combine(directory, "installer-cwd.txt"), Environment.CurrentDirectory);
   }
 }
 '@
@@ -125,6 +137,7 @@ public class Fixture {
           )
         await delay(300)
         if (!tamper) {
+          assert.equal(await readFile(join(directory, 'installer-cwd.txt'), 'utf8'), directory)
           await rm(join(directory, 'installed.txt'))
           const driver = join(directory, 'driver.mjs')
           await writeFile(
@@ -141,6 +154,52 @@ public class Fixture {
             '/S --force-run',
           )
           await delay(300)
+          await rm(join(directory, 'installed.txt'))
+
+          // 메인이 먼저 끝나도 같은 앱 실행 파일을 사용하는 프로세스가 남으면 기다립니다.
+          const holder = spawn(installer, ['hold'], { windowsHide: true, stdio: 'ignore' })
+          const holderExit = once(holder, 'exit')
+          const delayedApp = parent()
+          try {
+            await waitForFile(join(directory, 'holder-ready.txt'))
+            await installAfterExit({
+              platform: 'win32', installer, sha256, executable: installer,
+              cacheDirectory: join(directory, 'remaining-process-cache'), version: '0.2.0', parentPid: delayedApp.pid!,
+            })
+            delayedApp.kill()
+            await delay(500)
+            assert.equal(await readFile(join(directory, 'installed.txt'), 'utf8').catch(() => ''), '')
+            await writeFile(join(directory, 'holder-release.txt'), 'release', 'utf8')
+            await holderExit
+            assert.equal(await waitForFile(join(directory, 'installed.txt')), '/S --force-run')
+          } finally {
+            holder.kill()
+            delayedApp.kill()
+            await holderExit
+          }
+          await delay(300)
+          await rm(join(directory, 'installed.txt'))
+
+          const failedApp = parent()
+          const failedCache = join(directory, 'failed-cache')
+          try {
+            await writeFile(join(directory, 'fail.flag'), 'fail', 'utf8')
+            await installAfterExit({
+              platform: 'win32', installer, sha256, executable: join(directory, 'not-installed.exe'),
+              cacheDirectory: failedCache, version: '0.2.0', parentPid: failedApp.pid!,
+            })
+            failedApp.kill()
+            const failure = await waitForFile(join(failedCache, installErrorFile))
+            assert.match(failure, /Installer exited with code 2/)
+            const logPath = failure.split('Log: ')[1].trim()
+            assert.match(await readFile(logPath, 'utf8'), /Starting installer\.[\s\S]*Installer exited with code 2/)
+            assert.match(await takeInstallError(failedCache), /이전 앱 파일을 교체하지 못해/)
+            assert.match(await readFile(join(failedCache, installErrorHistoryFile), 'utf8'), /Installer exited with code 2/)
+            assert.equal(await takeInstallError(failedCache), '')
+          } finally {
+            failedApp.kill()
+            await rm(join(directory, 'fail.flag'), { force: true })
+          }
         }
       } finally {
         app.kill()
@@ -148,6 +207,22 @@ public class Fixture {
     }
   },
 )
+
+test('표시한 설치 오류는 이력에 보관하고 중복 표시하지 않는다', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lite-installer-history-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const original = 'Installer checksum changed after download.'
+  await writeFile(join(directory, installErrorFile), original, 'utf8')
+  assert.equal(await takeInstallError(directory), original)
+  assert.equal(await takeInstallError(directory), '')
+  assert.match(await readFile(join(directory, installErrorHistoryFile), 'utf8'), /checksum changed/)
+  await writeFile(join(directory, installErrorHistoryFile), 'x'.repeat(65536), 'utf8')
+  await writeFile(join(directory, installErrorFile), 'second failure', 'utf8')
+  assert.equal(await takeInstallError(directory), 'second failure')
+  const history = await readFile(join(directory, installErrorHistoryFile), 'utf8')
+  assert.ok(history.length <= 65536)
+  assert.match(history, /second failure/)
+})
 
 test(
   'macOS 설치 도우미는 검증된 업데이트의 격리만 해제하고 변조된 앱은 교체하지 않는다',

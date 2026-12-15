@@ -107,15 +107,7 @@ export async function inspectRepository(
       '--untracked-files=all',
       '--ignored=matching',
     ]),
-    git(directory, ['worktree', 'list', '--porcelain', '-z']).catch(() =>
-      git(directory, [
-        '-c',
-        'core.quotePath=false',
-        'worktree',
-        'list',
-        '--porcelain',
-      ]),
-    ),
+    readWorktreeList(directory),
   ])
   const files = parseStatus(status)
   const changes = files.filter((file) => file.status !== '!!')
@@ -529,9 +521,16 @@ export async function requireLinkedWorktree(directory: string): Promise<void> {
     throw new Error('새 작업을 만들어 전용 Worktree에서 실행해 주세요.')
 }
 
+async function readWorktreeList(directory: string): Promise<string> {
+  // Git 2.33 등에서 -z가 지원되지 않아도 경로와 기존 신뢰 확인을 이어갑니다.
+  return git(directory, ['worktree', 'list', '--porcelain', '-z']).catch(() =>
+    git(directory, ['-c', 'core.quotePath=false', 'worktree', 'list', '--porcelain']),
+  )
+}
+
 export async function registeredWorktreeRoot(directory: string): Promise<string | undefined> {
   const workspace = await realpath(directory)
-  const list = async (cwd: string) => parseWorktrees(await git(cwd, ['worktree', 'list', '--porcelain', '-z']))
+  const list = async (cwd: string) => parseWorktrees(await readWorktreeList(cwd))
   const [primary] = await list(workspace)
   if (!primary) return undefined
   const root = await realpath(primary.path)

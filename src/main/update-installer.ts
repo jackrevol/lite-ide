@@ -16,6 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const run = promisify(execFile)
 export const installErrorFile = 'last-install-error.txt'
+export const installErrorHistoryFile = 'install-error-history.log'
 
 // 경로는 스크립트에 삽입하지 않고 별도 인수로 전달합니다.
 const windowsWorker = String.raw`param(
@@ -23,15 +24,33 @@ const windowsWorker = String.raw`param(
   [string]$Ready, [string]$Failure, [string]$AppExecutable
 )
 $ErrorActionPreference = 'Stop'
-$parent = [System.Diagnostics.Process]::GetProcessById($AppProcessId)
-[System.IO.File]::WriteAllText($Ready, 'ready')
+$log = Join-Path (Split-Path -Parent $Ready) 'install.log'
+function Write-InstallLog([string]$Message) {
+  [System.IO.File]::AppendAllText($log, ([DateTime]::UtcNow.ToString('o') + ' ' + $Message + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
+}
 try {
+  $parent = [System.Diagnostics.Process]::GetProcessById($AppProcessId)
+  Write-InstallLog ('Waiting for app process ' + $AppProcessId)
+  [System.IO.File]::WriteAllText($Ready, 'ready')
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
   while (-not [System.IO.File]::Exists($Ready + '.go')) {
     if ([DateTime]::UtcNow -gt $deadline) { throw 'App did not authorize installation.' }
     [System.Threading.Thread]::Sleep(50)
   }
   if (-not $parent.WaitForExit(300000)) { throw 'App did not exit within five minutes.' }
+  # 메인 프로세스보다 늦게 종료되는 렌더러와 앱 런타임도 설치 파일을 잠글 수 있습니다.
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  $filter = "Name = '" + [System.IO.Path]::GetFileName($AppExecutable).Replace("'", "''") + "'"
+  $lastPending = ''
+  while ($true) {
+    $pending = @(Get-CimInstance Win32_Process -Filter $filter | Where-Object { $_.ExecutablePath -eq $AppExecutable })
+    if ($pending.Count -eq 0) { break }
+    $ids = ($pending | ForEach-Object { [string]$_.ProcessId }) -join ', '
+    if ($ids -ne $lastPending) { Write-InstallLog ('Waiting for remaining app processes: ' + $ids); $lastPending = $ids }
+    if ([DateTime]::UtcNow -gt $deadline) { throw ('App processes are still running (PID: ' + $ids + '). Close all Lite IDE windows and retry the update.') }
+    [System.Threading.Thread]::Sleep(200)
+  }
+  Write-InstallLog 'All app processes exited. Verifying installer checksum.'
   $algorithm = [System.Security.Cryptography.SHA256]::Create()
   $stream = [System.IO.File]::OpenRead($Installer)
   try { $actualHash = [System.BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '') }
@@ -43,14 +62,19 @@ try {
   $start.FileName = $Installer
   $start.Arguments = '/S --force-run'
   $start.UseShellExecute = $false
+  $start.WorkingDirectory = Split-Path -Parent $Installer
   $start.CreateNoWindow = $true
   $start.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+  Write-InstallLog 'Starting installer.'
   $setup = [System.Diagnostics.Process]::Start($start)
   $setup.WaitForExit()
+  Write-InstallLog ('Installer exited with code ' + $setup.ExitCode)
   if ($setup.ExitCode -ne 0) { throw ('Installer exited with code ' + $setup.ExitCode) }
 } catch {
-  [System.IO.File]::WriteAllText($Failure, $_.Exception.Message, (New-Object System.Text.UTF8Encoding($false)))
-  if ($parent.HasExited -and [System.IO.File]::Exists($AppExecutable)) {
+  $message = $_.Exception.Message
+  Write-InstallLog ('Failed: ' + $message)
+  [System.IO.File]::WriteAllText($Failure, ($message + [Environment]::NewLine + 'Log: ' + $log), (New-Object System.Text.UTF8Encoding($false)))
+  if ($parent -and $parent.HasExited -and [System.IO.File]::Exists($AppExecutable)) {
     $restart = New-Object System.Diagnostics.ProcessStartInfo
     $restart.FileName = $AppExecutable
     $restart.UseShellExecute = $false
@@ -138,6 +162,7 @@ async function startWorker(command: string, args: string[], ready: string) {
     ]
   }
   const child = spawn(command, launchArgs, {
+    cwd: dirname(ready),
     detached: process.platform !== 'win32',
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -331,6 +356,15 @@ export async function installAfterExit(options: {
 export async function takeInstallError(cacheDirectory: string) {
   const path = join(cacheDirectory, installErrorFile)
   const error = await readFile(path, 'utf8').catch(() => '')
-  if (error) await rm(path, { force: true })
+  if (error) {
+    const historyPath = join(cacheDirectory, installErrorHistoryFile)
+    const history = await readFile(historyPath, 'utf8').catch(() => '')
+    // 표시한 오류도 다음 원인 조사에 쓸 수 있도록 크기를 제한해 보관합니다.
+    const archived = await writeFile(historyPath, `${history}\n${new Date().toISOString()}\n${error}\n`.slice(-65536), 'utf8')
+      .then(() => true, () => false)
+    if (archived) await rm(path, { force: true })
+    if (/Installer exited with code 2\b/.test(error))
+      return `이전 앱 파일을 교체하지 못해 업데이트에 실패했습니다. 열려 있는 Lite IDE를 모두 종료한 뒤 다시 업데이트해 주세요.\n\n${error}`
+  }
   return error
 }
