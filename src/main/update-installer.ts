@@ -40,7 +40,7 @@ try {
   if (-not $parent.WaitForExit(300000)) { throw 'App did not exit within five minutes.' }
   # Codex daemon이 소유한 앱 부속 MCP도 설치된 실행 파일을 사용합니다.
   # 명시한 스크립트를 첫 인수로 실행한 동일 앱의 도구만 정리합니다.
-  $helperScripts = @([System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $Ready) 'helper-scripts.json')) | ConvertFrom-Json)
+  $helperScripts = [System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $Ready) 'helper-scripts.json')) | ConvertFrom-Json
   $executablePattern = '(?:"' + [regex]::Escape($AppExecutable) + '"|' + [regex]::Escape($AppExecutable) + ')'
   $helperPatterns = @($helperScripts | ForEach-Object { '^' + $executablePattern + '\s+(?:"' + [regex]::Escape($_) + '"|' + [regex]::Escape($_) + ')(?=\s|$)' })
   # 메인 프로세스보다 늦게 종료되는 렌더러와 앱 런타임도 설치 파일을 잠글 수 있습니다.

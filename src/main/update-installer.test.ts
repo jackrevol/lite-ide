@@ -172,7 +172,7 @@ public class Fixture {
             await installAfterExit({
               platform: 'win32', installer, sha256, executable: installer,
               cacheDirectory: join(directory, 'remaining-process-cache'), version: '0.2.0', parentPid: delayedApp.pid!,
-              helperScripts: [helperScript],
+              helperScripts: [helperScript, join(directory, 'browser-helper.cjs')],
             })
             delayedApp.kill()
             await delay(500)
@@ -196,7 +196,8 @@ public class Fixture {
           try {
             await waitForFile(join(directory, 'helper-ready.txt'))
             await installAfterExit({
-              platform: 'win32', installer, sha256, executable: installer, helperScripts: [helperScript],
+              platform: 'win32', installer, sha256, executable: installer,
+              helperScripts: [helperScript, join(directory, 'browser-helper.cjs')],
               cacheDirectory: helperCache, version: '0.2.0', parentPid: helperApp.pid!,
             })
             helperApp.kill()
