@@ -16,9 +16,6 @@ import type {
   ChangedFile,
   SubRepository,
   IgnoredDirectory,
-  RepositoryCommit,
-  RepositoryBranch,
-  RepositoryOverview,
   RepositorySnapshot,
   Worktree,
   WorktreeDeletionPreview,
@@ -224,70 +221,6 @@ export async function readIgnoredDirectory(directory: string, file: string, offs
     entries.push({ path: `${path}${entry.isDirectory() ? '/' : ''}`, status: '!!' })
   }
   return { entries, hasMore: false }
-}
-
-export function compactRepositoryCommits(commits: RepositoryCommit[], tips: string[]): RepositoryCommit[] {
-  const children = new Map<string, number>()
-  for (const commit of commits) for (const parent of commit.parents)
-    children.set(parent, (children.get(parent) ?? 0) + 1)
-  const keep = new Set(tips)
-  for (const commit of commits)
-    if (commit.parents.length !== 1 || (children.get(commit.hash) ?? 0) > 1) keep.add(commit.hash)
-  for (const commit of commits)
-    if (commit.parents.length > 1) for (const parent of commit.parents) keep.add(parent)
-  // 일반 커밋의 연속 구간만 접고 모든 브랜치 끝·분기점·병합점·루트는 보존합니다.
-  const ancestors = new Map<string, string>()
-  for (let index = commits.length - 1; index >= 0; index--) {
-    const commit = commits[index]
-    ancestors.set(commit.hash, keep.has(commit.hash) ? commit.hash : ancestors.get(commit.parents[0]) ?? commit.parents[0])
-  }
-  return commits.filter((commit) => keep.has(commit.hash)).map((commit) => ({
-    ...commit, parents: [...new Set(commit.parents.map((parent) => ancestors.get(parent) ?? parent))],
-  }))
-}
-
-export async function refreshRepositoryRemotes(directory: string): Promise<void> {
-  await git(directory, ['fetch', '--all', '--no-tags'], 120_000)
-}
-
-export async function inspectRepositoryOverview(directory: string): Promise<RepositoryOverview> {
-  const snapshot = await inspectRepository(directory)
-  if (!snapshot.isGitRepository) throw new Error('Git 저장소가 아닙니다.')
-  const branchOutput = await git(directory, ['for-each-ref', '--sort=refname',
-    '--format=%(refname)%00%(objectname)%00%(subject)%00%(upstream:short)%00%(upstream:track)%00%(symref)', 'refs/heads/', 'refs/remotes/'])
-  const branches: RepositoryBranch[] = branchOutput.split(/\r?\n/).filter(Boolean).flatMap((line) => {
-    const [ref, commit, subject, upstream, tracking, symbolic] = line.split('\0')
-    if (symbolic) return []
-    return [{ ref, kind: ref.startsWith('refs/heads/') ? 'local' : 'remote',
-      name: ref.replace(/^refs\/(heads|remotes)\//, ''), commit, subject, upstream, tracking }]
-  })
-  const workspaces = []
-  // 동시에 실행되는 Git 프로세스 수를 제한해 Worktree가 많아도 UI를 방해하지 않습니다.
-  for (let index = 0; index < snapshot.worktrees.length; index += 4) {
-    workspaces.push(...await Promise.all(snapshot.worktrees.slice(index, index + 4).map(async (tree, offset) => {
-      try {
-        const state = index + offset === 0 && pathKey(tree.path) === pathKey(directory)
-          ? snapshot : await inspectRepository(tree.path)
-        if (!state.isGitRepository) throw new Error('Worktree의 Git 연결을 확인할 수 없습니다.')
-        const commit = (await git(tree.path, ['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim()
-        return { ...tree, commit, main: index + offset === 0, changes: state.changes,
-          totalChanges: state.totalChanges, ignored: state.ignored, totalIgnored: state.totalIgnored }
-      } catch (cause) {
-        return { ...tree, commit: '', main: index + offset === 0, changes: [], totalChanges: 0,
-          ignored: [], totalIgnored: 0, error: cause instanceof Error ? cause.message : String(cause) }
-      }
-    })))
-  }
-  const tips = [...new Set([...branches.map((branch) => branch.commit), ...workspaces.map((tree) => tree.commit)].filter(Boolean))]
-  const workspaceTips = [...new Set(workspaces.map((tree) => tree.commit).filter(Boolean))]
-  const history = tips.length ? await git(directory, ['log', '--topo-order', '--branches', '--remotes',
-    '--format=%H%x00%P%x00%s', ...workspaceTips, '--'], 60_000, 64 * 1024 * 1024) : ''
-  const commits = history.split(/\r?\n/).filter(Boolean).map((line) => {
-    const [hash, parents, subject] = line.split('\0')
-    return { hash, parents: parents.split(' ').filter(Boolean), subject }
-  })
-  const graph = compactRepositoryCommits(commits, tips)
-  return { branches, workspaces, commits: graph, totalCommits: commits.length, collapsedCommits: commits.length - graph.length }
 }
 
 export async function readDiff(

@@ -18,6 +18,9 @@ impl<T: Send + 'static> Job<T> {
         });
         Self(rx)
     }
+    pub fn wait(self) -> Result<T> {
+        self.0.recv().context("백그라운드 작업이 종료되었습니다.")?
+    }
     pub fn poll(&self) -> Option<Result<T>> {
         match self.0.try_recv() {
             Ok(value) => Some(value),
@@ -54,29 +57,33 @@ pub struct Process {
     pub depth: usize,
 }
 pub fn processes(roots: &[u32]) -> Vec<Process> {
+    process_tree(roots, true)
+}
+
+fn process_tree(roots: &[u32], labels: bool) -> Vec<Process> {
     let mut sys = System::new();
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        if labels {
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always)
+        } else {
+            ProcessRefreshKind::nothing()
+        },
     );
     let mut rows = vec![];
     for (pid, p) in sys.processes() {
         let mut cursor = *pid;
         for depth in 0..128 {
             if roots.contains(&cursor.as_u32()) {
-                let name = p
-                    .cmd()
-                    .iter()
-                    .map(|s| s.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                rows.push(Process {
-                    pid: pid.as_u32(),
-                    parent: p.parent().map_or(0, Pid::as_u32),
-                    start: p.start_time(),
-                    depth,
-                    label: format!(
+                let label = if labels {
+                    let name = p
+                        .cmd()
+                        .iter()
+                        .map(|s| s.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!(
                         "{}  {}",
                         p.status(),
                         if name.is_empty() {
@@ -84,7 +91,16 @@ pub fn processes(roots: &[u32]) -> Vec<Process> {
                         } else {
                             name
                         }
-                    ),
+                    )
+                } else {
+                    String::new()
+                };
+                rows.push(Process {
+                    pid: pid.as_u32(),
+                    parent: p.parent().map_or(0, Pid::as_u32),
+                    start: p.start_time(),
+                    depth,
+                    label,
                 });
                 break;
             }
@@ -104,9 +120,29 @@ pub fn stop(roots: &[u32], item: &Process) -> Result<()> {
             .any(|p| p.pid == item.pid && p.start == item.start && p.parent == item.parent),
         "프로세스가 종료되었거나 변경되었습니다."
     );
-    let mut targets = processes(&[item.pid]);
+    kill_verified(process_tree(&[item.pid], false));
+    Ok(())
+}
+
+// Called only for child handles still held by this IDE. Snapshot descendants
+// before killing the PTY, since an orphan may immediately acquire a new parent.
+pub fn terminate_terminals(roots: &[u32]) {
+    if roots.is_empty() {
+        return;
+    }
+    let targets = process_tree(roots, false);
+    if targets
+        .iter()
+        .any(|p| p.depth == 0 && p.parent != std::process::id())
+    {
+        return;
+    }
+    kill_verified(targets);
+}
+
+fn kill_verified(targets: Vec<Process>) {
     let mut sys = System::new();
-    for p in targets.drain(..).rev() {
+    for p in targets.into_iter().rev() {
         let id = Pid::from_u32(p.pid);
         sys.refresh_processes(ProcessesToUpdate::Some(&[id]), true);
         if let Some(proc) = sys.process(id)
@@ -116,7 +152,6 @@ pub fn stop(roots: &[u32], item: &Process) -> Result<()> {
             proc.kill();
         }
     }
-    Ok(())
 }
 pub struct Startup {
     child: Child,

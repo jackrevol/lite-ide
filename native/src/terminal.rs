@@ -414,6 +414,12 @@ impl Terminal {
         self.waiting = true;
         Some(msg)
     }
+    pub fn running_pid(&mut self) -> Option<u32> {
+        if self.child.try_wait().ok()?.is_some() {
+            return None;
+        }
+        self.child.process_id()
+    }
     pub fn pid(&self) -> Option<u32> {
         if self.closed {
             None

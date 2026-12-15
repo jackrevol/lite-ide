@@ -19,13 +19,6 @@ pub(super) enum Dialog {
     Edit(Task),
     Stop(Kind),
     Forget(PathBuf),
-    Remove {
-        root: PathBuf,
-        branch: String,
-        discard: bool,
-        changes: usize,
-        ignored: usize,
-    },
 }
 fn request_text(purpose: &str, requirements: &str) -> String {
     [("목적", purpose.trim()), ("요구사항", requirements.trim())]
@@ -376,23 +369,6 @@ impl Workspace {
         self.dirty = true;
         Ok(())
     }
-    pub(super) fn begin_remove(&mut self) -> Result<()> {
-        let tree = &mut self.trees[self.index].tree;
-        self.dialog = Some(if git::registered(tree)? {
-            // 사용자가 터미널에서 브랜치를 바꿨을 수도 있습니다. 확인 이후에는 다시 검증합니다.
-            tree.branch = git::branch(&tree.root)?;
-            Dialog::Remove {
-                root: tree.root.clone(),
-                branch: tree.branch.clone(),
-                discard: false,
-                changes: git::changes(&tree.root)?.len(),
-                ignored: git::ignored_entries(&tree.root)?,
-            }
-        } else {
-            Dialog::Forget(tree.root.clone())
-        });
-        Ok(())
-    }
     fn apply(&mut self, action: Dialog, ctx: &e::Context) -> Result<()> {
         if let Dialog::Forget(path) = &action {
             anyhow::ensure!(
@@ -439,50 +415,6 @@ impl Workspace {
                 task.thread = state.task.thread.clone();
                 task.blocked = state.task.blocked;
                 state.task = task;
-            }
-            Dialog::Remove {
-                root,
-                branch,
-                discard,
-                ..
-            } => {
-                anyhow::ensure!(
-                    state.tree.root == root && state.tree.branch == branch,
-                    "선택한 작업이 변경되었습니다. 삭제 내용을 다시 확인해 주세요."
-                );
-                anyhow::ensure!(
-                    !self.saved.projects.iter().any(|p| p.starts_with(&root))
-                        && !self
-                            .trees
-                            .iter()
-                            .any(|t| t.tree.root != root && t.tree.root.starts_with(&root)),
-                    "다른 프로젝트나 작업을 포함한 폴더는 삭제할 수 없습니다."
-                );
-                let state = &mut self.trees[self.index];
-                git::check_remove(&state.tree, discard)?;
-                if let Some(job) = &mut state.startup {
-                    job.stop();
-                }
-                state.reopen = false;
-                state.bridge = None;
-                state.terminals.clear();
-                state.live = None;
-                state.pending = None;
-                state.verify = None;
-                state.preparing = None;
-                self.dirty = true;
-                git::remove(&state.tree, discard)?;
-                self.saved.tasks.remove(&state.tree.root);
-                let project = state.tree.project.clone();
-                self.trees.remove(self.index);
-                self.index = self
-                    .trees
-                    .iter()
-                    .position(|s| s.tree.root == project)
-                    .unwrap_or_default();
-                if !self.trees.is_empty() {
-                    self.select(self.index)?;
-                }
             }
             Dialog::Create {
                 branch,
@@ -549,6 +481,9 @@ impl Workspace {
                 task.name = git::branch(&root).unwrap_or_default();
             }
             task.draft = prompt.clone();
+            if task.attachment_id.is_empty() {
+                task.attachment_id = attachments::key(&root);
+            }
             self.saved.tasks.insert(root.clone(), task);
             if let Err(err) = self.open(&root) {
                 self.error = Some(err.to_string());
@@ -605,38 +540,6 @@ impl Workspace {
                             ui.label(path.display().to_string());
                             ui.label("Git 연결이 끊어진 작업입니다. 이 작업의 터미널을 종료하고 앱의 로컬 기록과 초안만 정리합니다. 폴더, 브랜치와 Codex 원본 세션은 보존됩니다.");
                             "로컬 기록 정리"
-                        }
-                        Dialog::Remove { root,branch,discard, changes, ignored } => {
-                            ui.heading("작업 삭제");
-                            ui.label(root.display().to_string());
-                            ui.label("이 작업의 터미널과 시작 스크립트를 종료하고 작업 폴더와 앱의 로컬 기록을 삭제합니다. Codex 원본 세션과 원격 브랜치는 보존됩니다.");
-                            if self.trees[self.index].status(Kind::Codex).active() {
-                                ui.colored_label(RED,"Codex가 작업 중이거나 응답을 기다리고 있습니다. 서버에서 진행 중인 작업이 영향을 받을 수 있습니다.");
-                            }
-                            {
-                                ui.label(format!(
-                                    "변경 파일 {changes}개 · 무시된 항목 {ignored}개 · 브랜치 {branch}"
-                                ));
-                                if !*discard && (*changes > 0 || *ignored > 0) {
-                                    ui.colored_label(RED, "작업 폴더에 남은 파일이 있습니다. 보존할 파일을 먼저 옮겨 주세요.");
-                                }
-                                ui.checkbox(
-                                    discard,
-                                    "변경·미추적·무시 파일과 연결된 로컬 브랜치까지 삭제",
-                                );
-                                if *discard {
-                                    ui.colored_label(
-                                        RED,
-                                        "커밋하지 않은 내용은 복구할 수 없습니다.",
-                                    );
-                                    "변경 사항 포함 삭제"
-                                } else {
-                                    ui.label(
-                                "남은 변경이나 무시된 파일이 있으면 중단하고 브랜치를 유지합니다.",
-                            );
-                                    "작업 폴더 삭제"
-                                }
-                            }
                         }
                         Dialog::Create {
                             branch,
@@ -911,13 +814,11 @@ fn native_panels_and_task_lifecycle() -> Result<()> {
     };
     for (width, height, light) in [(960., 600., true), (1320., 850., false)] {
         ws.saved.preferences.light = light;
-        ws.tools.diagram.graph = git::graph::load(&repo, false)?;
         for page in [
             tools::Page::Settings,
             tools::Page::Jump,
             tools::Page::Project,
             tools::Page::Usage,
-            tools::Page::Graph,
         ] {
             ws.tools.page = page;
             draw(&mut ws, width, height);
@@ -948,6 +849,16 @@ fn native_panels_and_task_lifecycle() -> Result<()> {
     assert_eq!(ws.index, 1);
     let linked = ws.trees[1].tree.root.clone();
     fs::write(linked.join("untracked.txt"), "keep")?;
+    #[cfg(unix)]
+    {
+        let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "trap '' HUP TERM; sleep 90 & echo $! > child.pid; wait",
+        ]);
+        ws.start(Kind::Shell, cmd, &ctx)?;
+    }
+    #[cfg(not(unix))]
     ws.start(Kind::Shell, Kind::Shell.command(), &ctx)?;
     // Codex 슬롯에도 실제 PTY를 열되 외부 계정이나 대화에 연결하지 않습니다.
     ws.start(Kind::Codex, Kind::Shell.command(), &ctx)?;
@@ -956,26 +867,65 @@ fn native_panels_and_task_lifecycle() -> Result<()> {
     fs::create_dir(linked.join("cache"))?;
     fs::write(linked.join("cache/file"), "keep")?;
     ws.persist();
-    ws.begin_remove()?;
-    draw(&mut ws, 960., 600.);
-    let mut action = ws.dialog.take().unwrap();
-    assert!(matches!(
-        action,
-        Dialog::Remove {
-            ignored: 1,
-            discard: false,
-            ..
-        }
-    ));
-    assert!(ws.apply(action.clone(), &ctx).is_err());
+    let manifest = attachments::manifest(
+        ws.directory.as_deref().unwrap(),
+        &ws.trees[1].task.attachment_id,
+    )?;
+    fs::create_dir_all(manifest.parent().unwrap())?;
+    fs::write(&manifest, "[]")?;
+    // A locked tree must survive a failed removal, including the live PTYs.
+    let lock = |op: &str| {
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["worktree", op, "--"])
+            .arg(&linked)
+            .status()
+    };
+    assert!(lock("lock")?.success());
+    ws.begin_remove(1, &ctx)?;
+    assert!(ws.dialog.is_none());
+    assert_eq!(ws.index, 0);
+    assert!(ws.deletions.contains_key(&linked));
+    ws.finish_deletions();
+    assert!(ws.error.is_some());
+    assert_eq!(ws.index, 0);
     assert!(linked.join("untracked.txt").exists());
     assert!(linked.join("cache/file").exists());
     assert_eq!(ws.trees[1].terminals.len(), 2);
     assert_eq!(ws.trees[1].status(Kind::Codex), Status::Waiting);
-    if let Dialog::Remove { discard, .. } = &mut action {
-        *discard = true;
+    assert!(manifest.exists());
+    assert!(lock("unlock")?.success());
+    let mut pids = ws.trees[1]
+        .terminals
+        .values()
+        .filter_map(Terminal::pid)
+        .collect::<Vec<_>>();
+    assert_eq!(pids.len(), 2);
+    if cfg!(unix) {
+        pids.push(
+            fs::read_to_string(linked.join("child.pid"))?
+                .trim()
+                .parse()?,
+        );
     }
-    ws.apply(action, &ctx)?;
+    ws.start(Kind::Shell, Kind::Shell.command(), &ctx)?;
+    let survivor = ws.trees[0].terminals[&Kind::Shell].pid().unwrap();
+    ws.begin_remove(1, &ctx)?;
+    assert!(ws.begin_remove(0, &ctx).is_err());
+    assert_eq!(ws.trees.len(), 1);
+    assert!(ws.deletions.contains_key(&linked));
+    ws.begin_creation();
+    assert!(matches!(ws.dialog, Some(Dialog::Create { .. })));
+    ws.dialog = None;
+    for _ in 0..500 {
+        ws.poll_deletions();
+        if ws.deletions.is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ws.deletions.is_empty());
+    assert_eq!(ws.index, 0);
     ws.persist();
     assert!(
         !State::load(ws.directory.as_ref().unwrap())?
@@ -983,6 +933,25 @@ fn native_panels_and_task_lifecycle() -> Result<()> {
             .contains_key(&linked)
     );
     assert!(!linked.exists());
+    assert!(!manifest.exists());
+    for _ in 0..100 {
+        if jobs::processes(&pids).is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        jobs::processes(&pids).is_empty(),
+        "삭제한 작업의 터미널 또는 자식 프로세스가 남았습니다."
+    );
+    assert_eq!(
+        ws.trees[0]
+            .terminals
+            .get_mut(&Kind::Shell)
+            .unwrap()
+            .running_pid(),
+        Some(survivor)
+    );
     assert!(repo.is_dir());
     assert!(!git::branches(&repo)?.contains(&"task/test".to_string()));
     Ok(())

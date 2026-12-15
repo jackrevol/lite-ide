@@ -303,7 +303,9 @@ fn main() -> Result<()> {
         benchmark,
         failure: None,
     };
-    events.run_app(&mut app)?;
+    let result = events.run_app(&mut app);
+    app.workspace.finish_deletions();
+    result?;
     if let Some(e) = app.failure {
         return Err(e);
     }

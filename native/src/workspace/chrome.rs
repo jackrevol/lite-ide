@@ -60,7 +60,6 @@ pub(super) enum Icon {
     Bot,
     Folder,
     Branch,
-    Graph,
     Up,
     Down,
     Right,
@@ -143,13 +142,6 @@ pub(super) fn draw(ui: &Ui, at: Pos2, icon: Icon, tint: C) {
             circle(12., 4., 2.);
             line(&[(4., 10.), (4., 2.)]);
             line(&[(4., 10.), (6., 8.), (10., 8.), (12., 6.)]);
-        }
-        Graph => {
-            circle(3., 4., 2.);
-            circle(13., 4., 2.);
-            circle(8., 12., 2.);
-            line(&[(3., 6.), (3., 8.), (13., 8.), (13., 6.)]);
-            line(&[(8., 8.), (8., 10.)]);
         }
         Up => line(&[(4., 10.), (8., 6.), (12., 10.)]),
         Down => line(&[(4., 6.), (8., 10.), (12., 6.)]),

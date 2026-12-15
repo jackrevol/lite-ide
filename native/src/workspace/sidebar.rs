@@ -118,12 +118,19 @@ impl Workspace {
                 ui.label("Worktree 생성 중");
             });
         }
+        if !self.deletions.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(10.);
+                ui.label(muted(format!("작업 {}개 삭제 중", self.deletions.len())));
+            });
+        }
         let missing = self
             .saved
             .tasks
             .iter()
             .filter(|(path, _)| {
-                !self.saved.projects.contains(path)
+                !self.deletions.contains_key(*path)
+                    && !self.saved.projects.contains(path)
                     && !self.trees.iter().any(|t| &t.tree.root == *path)
             })
             .collect::<Vec<_>>();
@@ -166,7 +173,6 @@ impl Workspace {
             Defaults,
             Edit,
             Remove,
-            Graph,
             Start,
             Reveal,
         }
@@ -190,7 +196,7 @@ impl Workspace {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.;
                         let (r, row) = ui.allocate_exact_size(
-                            vec2((ui.available_width() - 72.).max(40.), 31.),
+                            vec2((ui.available_width() - 49.).max(40.), 31.),
                             Sense::click(),
                         );
                         chrome::highlight(ui, r.shrink2(vec2(5., 1.)), false, row.hovered());
@@ -228,9 +234,6 @@ impl Workspace {
                         }
                         if icon(ui, Icon::Branch, "기준 브랜치 관리").clicked() {
                             action = Some((first, Action::Defaults));
-                        }
-                        if icon(ui, Icon::Graph, "Git 트리").clicked() {
-                            action = Some((index, Action::Graph));
                         }
                         if icon(ui, Icon::Add, "새 작업  ·  Ctrl/⌘ N").clicked() {
                             action = Some((index, Action::New));
@@ -318,10 +321,16 @@ impl Workspace {
                                     action = Some((i, Action::Start));
                                     ui.close();
                                 }
-                                if s.tree.root != s.tree.project && ui.button("작업 삭제").clicked()
-                                {
-                                    action = Some((i, Action::Remove));
-                                    ui.close();
+                                if s.tree.root != s.tree.project {
+                                    ui.separator();
+                                    let tint = if ui.visuals().dark_mode { RED } else { C::from_rgb(180, 40, 40) };
+                                    if ui.button(Text::new("작업 삭제").color(tint))
+                                        .on_hover_text("터미널을 종료하고 작업 폴더의 모든 파일과 전용 로컬 브랜치를 즉시 삭제합니다.")
+                                        .clicked()
+                                    {
+                                        action = Some((i, Action::Remove));
+                                        ui.close();
+                                    }
                                 }
                             };
                             row.context_menu(&mut menu);
@@ -344,6 +353,10 @@ impl Workspace {
                 }
                 return;
             }
+            if matches!(act, Action::Remove) {
+                self.error = self.begin_remove(i, ui.ctx()).err().map(|e| e.to_string());
+                return;
+            }
             if i != self.index
                 && let Err(err) = self.select(i)
             {
@@ -352,13 +365,9 @@ impl Workspace {
             }
             let s = &self.trees[i];
             match act {
-                Action::Select | Action::Defaults => {}
+                Action::Select | Action::Defaults | Action::Remove => {}
                 Action::New => self.begin_creation(),
                 Action::Edit => self.dialog = Some(Dialog::Edit(s.task.clone())),
-                Action::Graph => self.open_page(Page::Graph, ui.ctx()),
-                Action::Remove => {
-                    self.error = self.begin_remove().err().map(|e| e.to_string());
-                }
                 Action::Start => {
                     self.error = self.start_script(ui.ctx()).err().map(|e| e.to_string())
                 }

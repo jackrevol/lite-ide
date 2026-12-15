@@ -239,22 +239,7 @@ pub fn registered(tree: &Worktree) -> Result<bool> {
         .any(|t| t.root == tree.root && t.project == tree.project))
 }
 
-pub fn ignored_entries(root: &Path) -> Result<usize> {
-    let paths = git(
-        root,
-        &[
-            "ls-files",
-            "-o",
-            "-i",
-            "--exclude-standard",
-            "--directory",
-            "-z",
-        ],
-    )?;
-    Ok(paths.split_terminator('\0').count())
-}
-
-pub fn check_remove(tree: &Worktree, discard: bool) -> Result<()> {
+pub fn check_remove(tree: &Worktree) -> Result<()> {
     ensure!(
         tree.root != tree.project && registered(tree)?,
         "등록된 추가 Worktree만 정리할 수 있습니다."
@@ -281,44 +266,28 @@ pub fn check_remove(tree: &Worktree, discard: bool) -> Result<()> {
         "잠긴 Worktree는 정리할 수 없습니다."
     );
 
-    if !discard {
-        ensure!(
-            changes(&tree.root)?.is_empty(),
-            "작업 폴더에 커밋하지 않은 변경이 있습니다."
-        );
-        ensure!(
-            ignored_entries(&tree.root)? == 0,
-            "무시된 파일이 있어 작업 폴더를 보존했습니다."
-        );
-    }
     Ok(())
 }
-pub fn remove(tree: &Worktree, discard: bool) -> Result<()> {
-    check_remove(tree, discard)?;
-    if discard {
-        let head = git(&tree.root, &["rev-parse", "HEAD"])?;
-        git(
-            &tree.project,
-            &["worktree", "remove", "--force", "--", cli_path(&tree.root)?],
-        )?;
-        if tree.branch != "detached HEAD"
-            && !worktrees(&tree.project)?
-                .iter()
-                .any(|t| t.branch == tree.branch)
-        {
-            let reference = format!("refs/heads/{}", tree.branch);
-            ensure!(
-                git(&tree.project, &["rev-parse", "--verify", &reference])? == head,
-                "브랜치가 변경되어 보존했습니다."
-            );
-            git(&tree.project, &["branch", "-D", "--", &tree.branch])?;
-        }
-        return Ok(());
-    }
+
+pub fn remove(tree: &Worktree) -> Result<()> {
+    check_remove(tree)?;
+    let head = git(&tree.root, &["rev-parse", "HEAD"])?;
     git(
         &tree.project,
-        &["worktree", "remove", "--", cli_path(&tree.root)?],
+        &["worktree", "remove", "--force", "--", cli_path(&tree.root)?],
     )?;
+    if tree.branch != "detached HEAD"
+        && !worktrees(&tree.project)?
+            .iter()
+            .any(|t| t.branch == tree.branch)
+    {
+        let reference = format!("refs/heads/{}", tree.branch);
+        ensure!(
+            git(&tree.project, &["rev-parse", "--verify", &reference])? == head,
+            "브랜치가 변경되어 보존했습니다."
+        );
+        git(&tree.project, &["branch", "-D", "--", &tree.branch])?;
+    }
     Ok(())
 }
 
@@ -407,12 +376,15 @@ mod tests {
         fs::create_dir(&copy)?;
         fs::copy(path.join(".git"), copy.join(".git"))?;
         assert!(WorktreeTrust::registered(&copy).is_none());
-        assert!(remove(&trees[0], false).is_err());
+        assert!(remove(&trees[0]).is_err());
         fs::write(path.join("draft"), "pending")?;
-        assert!(remove(&trees[1], false).is_err());
-        fs::remove_file(path.join("draft"))?;
-        remove(&trees[1], false)?;
-        assert!(git(&main, &["rev-parse", "--verify", "task/sample"]).is_ok());
+        let mut stale = trees[1].clone();
+        stale.branch = "task/other".into();
+        assert!(remove(&stale).is_err());
+        assert!(path.join("draft").exists());
+        remove(&trees[1])?;
+        assert!(!path.exists());
+        assert!(git(&main, &["rev-parse", "--verify", "task/sample"]).is_err());
         let sub = main.join("nested");
         fs::create_dir(&sub)?;
         git(&sub, &["init"])?;
@@ -513,7 +485,6 @@ pub fn clone_repo(parent: &Path, url: &str, name: &str) -> Result<PathBuf> {
     )?;
     Ok(target)
 }
-pub mod graph;
 pub fn branch(root: &Path) -> Result<String> {
     let name = git(root, &["branch", "--show-current"])?;
     Ok(if name.trim().is_empty() {

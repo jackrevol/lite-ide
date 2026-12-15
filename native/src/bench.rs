@@ -24,6 +24,7 @@ enum Step {
     Confirm,
     Diff(usize),
     Back,
+    Ignored(usize),
     Shortcut(usize),
     Capture,
     Idle,
@@ -224,6 +225,46 @@ impl Benchmark {
                 }
                 self.step = Step::Diff(i + 1);
             }
+            Step::Ignored(i) => {
+                let (header, first, nested) = ws.ignored_fixture();
+                match i {
+                    0 => click(ui, header),
+                    13 => {
+                        ensure!(!nested, "상위 폴더 이동 실패");
+                        click(ui, header);
+                    }
+                    2 | 5 | 12 if first.is_none() => {
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                        return Ok(());
+                    }
+                    2 => ui
+                        .egui_winit
+                        .egui_input_mut()
+                        .events
+                        .push(Event::PointerMoved(first.unwrap())),
+                    4 => click(ui, first.context("무시된 폴더가 없습니다.")?),
+                    6 => ensure!(nested, "무시된 폴더 진입 실패"),
+                    7 => click(ui, first.context("무시된 파일이 없습니다.")?),
+                    9 => {
+                        ensure!(ws.tab() == Tab::Diff, "무시된 파일 미리보기 실패");
+                        click(ui, ws.active_close().context("미리보기 닫기 버튼 누락")?);
+                    }
+                    11 => click(ui, header + egui::vec2(0., 26.)),
+                    14 => {
+                        ensure!(
+                            ws.first_file_active(),
+                            "미리보기 닫기 후 이전 파일이 사라졌습니다."
+                        );
+                        click(ui, ws.codex_button.context("Codex 탭이 없습니다.")?);
+                    }
+                    16 => ensure!(
+                        ws.tab() == Tab::Terminal(Kind::Codex),
+                        "미리보기 후 터미널 복귀 실패"
+                    ),
+                    _ => {}
+                }
+                self.step = Step::Ignored(i + 1);
+            }
             Step::Shortcut(i) => {
                 ws.usage_fixture(i, &ctx);
                 let mut event = match i {
@@ -309,11 +350,24 @@ impl Benchmark {
                         && ws.codex()?.text().contains("검증_INPUT"),
                     "탭 복귀 후 출력 유실"
                 );
-                self.step = if self.args.len() == 3 {
+                self.step = if std::env::var_os("LITE_NATIVE_UI_FIXTURE").is_some()
+                    && self.args.len() == 3
+                {
+                    Step::Ignored(0)
+                } else if self.args.len() == 3 {
                     Step::Shortcut(0)
                 } else {
                     Step::Capture
                 };
+                ui.egui_ctx.request_repaint();
+            }
+            Step::Ignored(i) => {
+                match i {
+                    4 => self.screenshot(ui, size, "ignored")?,
+                    9 => self.screenshot(ui, size, "ignored-folder")?,
+                    17 => self.step = Step::Shortcut(0),
+                    _ => {}
+                }
                 ui.egui_ctx.request_repaint();
             }
             Step::Shortcut(i) => {

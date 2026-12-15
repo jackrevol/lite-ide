@@ -6,6 +6,7 @@
 - `src/workspace.rs`와 `src/workspace/tasks.rs`에서 Worktree마다 터미널, 변경 파일 검색어, 선택한 저장소와 열린 탭을 관리합니다.
 - `src/terminal.rs`는 portable-pty와 vt100으로 터미널을 실행하고 ANSI 출력과 한글 조합을 처리합니다.
 - `src/workspace/changes.rs`에서 저장소 탭과 변경 트리를 그립니다. 선택한 저장소의 변경 사항은 기존 주기로 확인하고 다른 저장소의 개수는 첫 탐색과 수동 새로고침 때 백그라운드에서 순차 조회합니다. 상단 합계는 모든 개수가 확인된 경우에만 표시합니다.
+- `src/workspace/deletion.rs`에서 추가 Worktree 삭제를 백그라운드로 처리합니다. 삭제 중인 경로가 재등록되지 않도록 하고, 작업 전용 PTY와 자식 프로세스를 종료합니다. 잠금 또는 경로 불일치가 확인되면 삭제를 중단하고 목록에 복원합니다.
 - `src/git.rs`는 Git CLI의 Worktree 및 변경 목록을 읽습니다. 파일 미리보기에서 외부 diff 도구를 실행하지 않습니다.
 - `src/codex.rs`는 로컬 Codex app-server 프록시를 통해 세션과 한도, 모델을 조회합니다. 터미널은 인증된 루프백 연결에서 대화별 첨부 및 브라우저 설정을 적용합니다. 첫 조회 후 한도와 모델을 60초 간격으로, 선택한 작업이 진행 중이거나 입력 대기 중이면 세션을 8초 간격으로 갱신합니다. 연결된 터미널은 Codex의 상태와 턴 이벤트를 받아 작업 목록과 탭에 반영합니다. 작업 폴더별로 부모 대화와 서브에이전트를 각각 최대 100건 조회합니다.
 - `src/codex/browser.rs`는 초기화와 도구 목록 요청을 처리하고, 첫 도구 호출부터 세션별 Playwright를 실행합니다. `playwright-tools.json`은 `@playwright/mcp@0.0.85`의 기본 `tools/list` 응답 중 `result`입니다. 의존성 버전을 바꿀 때 이 파일도 갱신하고 `npm run test:browser`로 실제 도구 목록과 일치하는지 확인합니다.

@@ -1,3 +1,4 @@
+mod ignored;
 use super::*;
 use std::collections::HashSet;
 
@@ -29,6 +30,7 @@ pub(super) struct View {
     filter: Filters,
     rows: Vec<Row>,
     matches: usize,
+    ignored: ignored::Ignored,
 }
 
 impl View {
@@ -37,6 +39,7 @@ impl View {
             .insert(previous, std::mem::take(&mut self.filter));
         self.filter = self.saved.remove(next).unwrap_or_default();
         self.branch = None;
+        self.ignored = Default::default();
         self.rows.clear();
         self.matches = 0;
     }
@@ -209,7 +212,7 @@ fn repo_tabs(ui: &mut Ui, state: &TreeState) -> usize {
     selected
 }
 
-fn search(ui: &mut Ui, state: &mut TreeState) {
+fn search(ui: &mut Ui, query: &mut String, hint: &str) -> bool {
     let mut changed = false;
     Frame::new()
         .inner_margin(e::Margin::symmetric(10, 5))
@@ -222,12 +225,11 @@ fn search(ui: &mut Ui, state: &mut TreeState) {
                     ui.horizontal(|ui| {
                         ui.set_min_width(ui.available_width());
                         place_icon(ui, Icon::Search);
-                        let query = &mut state.view.filter.search;
                         let width = ui.available_width() - 29.;
                         let input = ui.add(
                             e::TextEdit::singleline(query)
                                 .frame(false)
-                                .hint_text("파일 검색")
+                                .hint_text(hint)
                                 .desired_width(width),
                         );
                         changed = input.changed();
@@ -241,9 +243,7 @@ fn search(ui: &mut Ui, state: &mut TreeState) {
                     });
                 });
         });
-    if changed {
-        state.view.rebuild(&state.files);
-    }
+    changed
 }
 
 fn file_label(ui: &Ui, mut rect: e::Rect, label: &str) {
@@ -279,6 +279,23 @@ fn file_label(ui: &Ui, mut rect: e::Rect, label: &str) {
         }
     }
     chrome::text(ui, rect, label, 12., color);
+}
+
+fn file_menu(row: &e::Response, root: &Path, path: &str, error: &mut Option<String>) {
+    row.context_menu(|ui| {
+        for (label, reveal) in [("기본 앱으로 열기", false), ("폴더에서 보기", true)] {
+            if ui.button(label).clicked() {
+                *error = crate::desktop::open(root, path, reveal)
+                    .err()
+                    .map(|e| e.to_string());
+                ui.close();
+            }
+        }
+        if ui.button("경로 복사").clicked() {
+            ui.ctx().copy_text(root.join(path).display().to_string());
+            ui.close();
+        }
+    });
 }
 
 fn status_label(status: &str, dark: bool) -> (&str, &'static str, C) {
@@ -340,7 +357,7 @@ impl Workspace {
         });
         bar(ui, 37., |ui| {
             ui.add_space(9.);
-            place_icon(ui, Icon::Graph);
+            place_icon(ui, Icon::File);
             ui.label("변경 사항");
             if let Some(count) = count {
                 chrome::badge(ui, count);
@@ -402,14 +419,22 @@ impl Workspace {
                     }
                 });
             });
-            search(ui, state);
+            if search(ui, &mut state.view.filter.search, "파일 검색") {
+                state.view.rebuild(&state.files);
+            }
         });
         let mut open = None;
         if ((self.monitor.enabled && self.directory.is_some()) || self.fixture_dir.is_some())
-            && let Some(path) = Frame::new()
-                .inner_margin(e::Margin::symmetric(7, 1))
-                .show(ui, |ui| state.panel.ignored.ui(ui, &root, &mut self.error))
-                .inner
+            && let Some(path) = state.view.ignored.ui(
+                ui,
+                &root,
+                state
+                    .diff
+                    .as_ref()
+                    .filter(|_| state.tab == Tab::Diff)
+                    .map(|(p, _)| p.as_str()),
+                &mut self.error,
+            )
         {
             let change = Change {
                 status: "??".into(),
@@ -531,25 +556,7 @@ impl Workspace {
                     } else if self.fixture_dir.is_some() {
                         self.second_file.get_or_insert(row.rect.center());
                     }
-                    row.context_menu(|ui| {
-                        for (label, reveal) in
-                            [("기본 앱으로 열기", false), ("폴더에서 보기", true)]
-                        {
-                            if ui.button(label).clicked() {
-                                self.error =
-                                    crate::desktop::open(state.repo_path(), &file.path, reveal)
-                                        .err()
-                                        .map(|e| e.to_string());
-                                ui.close();
-                            }
-                        }
-                        if ui.button("경로 복사").clicked() {
-                            ui.ctx().copy_text(
-                                state.repo_path().join(&file.path).display().to_string(),
-                            );
-                            ui.close();
-                        }
-                    });
+                    file_menu(&row, &root, &file.path, &mut self.error);
                     if row.clicked() {
                         open = Some(i)
                     }

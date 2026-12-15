@@ -14,6 +14,12 @@ try {
   mkdirSync(join(repo, '화면', 'src'), { recursive: true })
   writeFileSync(join(repo, '화면', 'src', 'index.ts'), 'export {}\n')
   writeFileSync(join(repo, '화면', 'README.md'), '# 문서\n')
+  mkdirSync(join(repo, '.git', 'info'), { recursive: true })
+  writeFileSync(join(repo, '.git', 'info', 'exclude'), 'build/\n.env.local\n*.log\n')
+  mkdirSync(join(repo, 'build'))
+  writeFileSync(join(repo, 'build', '테스트 결과.txt'), '빌드 성공\n')
+  writeFileSync(join(repo, '.env.local'), 'MODE=test\n')
+  writeFileSync(join(repo, '로컬 개발 서버 실행 기록.log'), 'ready\n')
   mkdirSync('artifacts', { recursive: true })
   const binary = process.env.LITE_NATIVE_BINARY || process.argv[2]
   const reply = execFileSync(binary, ['--attachment-mcp', join(repo, 'references.json')], {
@@ -53,7 +59,7 @@ try {
     assert.equal(code, 0, '숨김 창 테스트 실패 ' + (signal || code))
     assert.ok(packets >= 5, 'PTY 연속 출력을 확인하지 못했습니다.')
     console.log(
-      '한글 입력, 질문 응답 키·Tab·Shift+Tab·Esc·숫자·공백·줄바꿈, 설정·새 작업·검색·빠른 이동·변경 패널 단축키, 재연결 화면, 사용량 상세·기간별 내역, 복수 파일 탭 열기와 닫기, 탭 복귀, 연속 출력과 중단 검증 통과 · ' + packets + '개 패킷',
+      '한글 입력, 질문 응답 키·Tab·Shift+Tab·Esc·숫자·공백·줄바꿈, 설정·새 작업·검색·빠른 이동·변경 패널 단축키, 재연결 화면, 사용량 상세·기간별 내역, 저장소 메뉴와 무시된 폴더 탐색·미리보기, 복수 파일 탭 열기와 닫기, 탭 복귀, 연속 출력과 중단 검증 통과 · ' + packets + '개 패킷',
     )
   } finally {
     clearTimeout(timeout)

@@ -24,8 +24,6 @@ import { readFileSync } from 'node:fs'
 import {
   createWorktree,
   inspectRepository,
-  inspectRepositoryOverview,
-  refreshRepositoryRemotes,
   readIgnoredDirectory,
   readSubRepositories,
   readDiff,
@@ -823,16 +821,6 @@ app.whenReady().then(() => {
         cloning = false
       }
     },
-  )
-  ipcMain.handle('repository:overview', async (_event, projectPath: string) => {
-    const directory = await requireProject(projectPath)
-    const overview = await inspectRepositoryOverview(directory)
-    for (const tree of overview.workspaces)
-      if (!deletedWorkspaces.has(pathKey(tree.path))) workspaces.add(resolve(tree.path))
-    return overview
-  })
-  ipcMain.handle('repository:fetch', async (_event, projectPath: string) =>
-    refreshRepositoryRemotes(await requireProject(projectPath)),
   )
   ipcMain.handle('repository:sub-repositories', (_event, workspace: unknown) =>
     readSubRepositories(requireWorkspace(workspace)),

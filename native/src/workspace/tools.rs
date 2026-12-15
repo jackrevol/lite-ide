@@ -106,7 +106,6 @@ pub(super) fn attachment_ui(ui: &mut Ui, path: &Path, text: &mut String) -> Resu
 #[derive(Default)]
 pub(super) struct Panel {
     pub diffs: Vec<String>,
-    pub ignored: Ignored,
     pub log: bool,
     pub processes: bool,
     pub search: Option<crate::terminal::Search>,
@@ -122,7 +121,6 @@ pub(super) enum Page {
     Project,
     Jump,
     Settings,
-    Graph,
     Usage,
 }
 #[derive(Default)]
@@ -152,8 +150,6 @@ pub(super) struct Tools {
     pub parent: PathBuf,
     pub name: String,
     pub cloning: Option<Job<PathBuf>>,
-    pub graph: Option<Job<git::graph::Graph>>,
-    pub diagram: graph::Diagram,
 }
 impl Tools {
     pub(super) fn refresh_history(&mut self, ctx: &e::Context) {
@@ -357,19 +353,6 @@ impl Workspace {
             self.tools.message = result.unwrap_or_else(|e| e.to_string());
             self.tools.job = None;
         }
-        if let Some(job) = &self.tools.graph
-            && let Some(result) = job.poll()
-        {
-            match result {
-                Ok(data) => {
-                    self.tools.diagram.graph = data;
-                    self.tools.diagram.locate = self.tools.diagram.track;
-                    self.tools.message.clear();
-                }
-                Err(e) => self.tools.message = e.to_string(),
-            }
-            self.tools.graph = None;
-        }
     }
     pub(super) fn open_page(&mut self, page: Page, ctx: &e::Context) {
         self.tools.message.clear();
@@ -385,7 +368,6 @@ impl Workspace {
                     .map(|t| (t.tree.root.clone(), t.task.clone()));
             }
             Page::Jump => self.tools.query.clear(),
-            Page::Graph => self.graph(ctx, false),
             Page::Usage => {
                 self.tools.period = 0;
                 if self.directory.is_some() {
@@ -398,10 +380,6 @@ impl Workspace {
             _ => {}
         }
         ctx.request_repaint();
-    }
-    fn graph(&mut self, ctx: &e::Context, fetch: bool) {
-        let root = self.trees[self.index].tree.project.clone();
-        self.tools.graph = Some(Job::run(ctx, move || git::graph::load(&root, fetch)));
     }
     pub(super) fn show_tools(&mut self, ctx: &e::Context) {
         if !self.tools.open() {
@@ -600,7 +578,6 @@ impl Workspace {
     fn tools_dialog(&mut self, ui: &mut Ui, close: &mut bool) {
         let ctx = &ui.ctx().clone();
         let width = match self.tools.page {
-            Page::Graph => 1100.,
             Page::Project => 488.,
             Page::Usage => 458.,
             Page::Settings => 648.,
@@ -615,14 +592,10 @@ impl Workspace {
                 Page::Project => "프로젝트 추가",
                 Page::Settings => "설정",
                 Page::Jump => "빠른 이동",
-                Page::Graph => "브랜치와 Worktree",
                 Page::Usage => "Codex 사용 가치",
                 Page::None => "",
             });
-            if self.tools.job.is_some()
-                || self.tools.graph.is_some()
-                || self.tools.cloning.is_some()
-            {
+            if self.tools.job.is_some() || self.tools.cloning.is_some() {
                 ui.spinner();
             }
             ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
@@ -736,18 +709,6 @@ impl Workspace {
                     self.tools.cloning =
                         Some(Job::run(ctx, move || git::clone_repo(&parent, &url, &name)));
                 }
-            }
-            Page::Graph => {
-                if ui
-                    .add_enabled(self.tools.graph.is_none(), e::Button::new("원격 갱신"))
-                    .clicked()
-                {
-                    self.graph(ctx, true);
-                }
-                if !self.tools.message.is_empty() {
-                    ui.colored_label(RED, &self.tools.message);
-                }
-                self.tools.diagram.draw(ui);
             }
             Page::Settings => {
                 ui.horizontal(|ui| {
@@ -1034,94 +995,6 @@ impl TreeState {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Ignored {
-    dir: PathBuf,
-    entries: Vec<(PathBuf, bool)>,
-    count: usize,
-    filter: String,
-    pending: Option<Job<Vec<(PathBuf, bool)>>>,
-}
-impl Ignored {
-    fn reload(&mut self, root: &Path, ctx: &e::Context) {
-        let base = root.to_owned();
-        let path = root.join(&self.dir);
-        self.count = 200;
-        self.entries.clear();
-        self.pending = Some(Job::run(ctx, move || git::ignored(&base, &path)));
-    }
-    pub(super) fn ui(
-        &mut self,
-        ui: &mut Ui,
-        root: &Path,
-        error: &mut Option<String>,
-    ) -> Option<String> {
-        let mut open = None;
-        e::CollapsingHeader::new("무시된 파일·폴더")
-            .id_salt(root)
-            .show(ui, |ui| {
-                if let Some(job) = &self.pending
-                    && let Some(result) = job.poll()
-                {
-                    self.pending = None;
-                    match result {
-                        Ok(data) => self.entries = data,
-                        Err(e) => *error = Some(e.to_string()),
-                    }
-                }
-                if self.count == 0 || ui.small_button("다시 읽기").clicked() {
-                    self.reload(root, ui.ctx());
-                }
-                if !self.dir.as_os_str().is_empty()
-                    && ui
-                        .add(e::Button::new(format!("← {}", self.dir.display())).truncate())
-                        .clicked()
-                {
-                    self.dir.pop();
-                    self.reload(root, ui.ctx());
-                }
-                ui.add(
-                    e::TextEdit::singleline(&mut self.filter)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("무시 파일 찾기"),
-                );
-                let mut enter = None;
-                e::ScrollArea::vertical()
-                    .id_salt("ignored")
-                    .max_height((ui.available_height() * 0.5).min(195.))
-                    .show(ui, |ui| {
-                        for (entry, is_dir) in self.entries.iter().take(self.count) {
-                            if !self.filter.is_empty()
-                                && !entry.to_string_lossy().contains(&self.filter)
-                            {
-                                continue;
-                            }
-                            let label = format!(
-                                "{} {}",
-                                if *is_dir { "▸" } else { "!!" },
-                                file_name(entry)
-                            );
-                            if ui.add(e::Button::new(label).truncate()).clicked() {
-                                if *is_dir {
-                                    enter = Some(entry.clone())
-                                } else {
-                                    open = Some(entry.to_string_lossy().into_owned());
-                                }
-                            }
-                        }
-                        if self.count < self.entries.len() && ui.button("200개 더 보기").clicked()
-                        {
-                            self.count += 200;
-                        }
-                    });
-                if let Some(path) = enter {
-                    self.dir = path;
-                    self.reload(root, ui.ctx());
-                }
-            });
-        open
-    }
-}
 impl Workspace {
     pub(super) fn update_button(&mut self, ui: &mut Ui) {
         if self.tools.installer.is_some() {

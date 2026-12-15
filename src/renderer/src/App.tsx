@@ -5,7 +5,6 @@ import {
   ChevronRight,
   FolderOpen,
   GitBranch,
-  GitFork,
   Moon,
   MoreHorizontal,
   PanelRight,
@@ -28,7 +27,6 @@ import { TaskTabs } from './components/TaskTabs'
 import { SessionStatusIndicator } from './components/SessionStatusIndicator'
 import { TaskTerminal } from './components/TaskTerminal'
 import { RepositoryChanges } from './components/RepositoryChanges'
-import { RepositoryTreeDialog } from './components/RepositoryTreeDialog'
 import { StartupPanel } from './components/StartupPanel'
 import { DiffView } from './components/DiffView'
 import { SessionTab } from './components/SessionTab'
@@ -120,7 +118,6 @@ export function App() {
   const [collapsed, setCollapsed] = useState<string[]>([])
   const [newTaskProject, setNewTaskProject] = useState<Project | null>(null)
   const [showSettings, setShowSettings] = useState(false)
-  const [treeProject, setTreeProject] = useState<Project | null>(null)
   const [settingsProject, setSettingsProject] = useState('')
   const [defaults, setDefaults] = useState<ProjectDefaults>({
     baseRef: 'HEAD',
@@ -838,13 +835,6 @@ export function App() {
                         <GitBranch size={14} />
                       </button>
                       <button
-                        aria-label={`${item.name} Git 트리`}
-                        title="브랜치 · 로컬 · 모든 Worktree 작업 상태"
-                        onClick={() => setTreeProject(item)}
-                      >
-                        <GitFork size={14} />
-                      </button>
-                      <button
                         className="project-new-task"
                         aria-label={`${item.name} 새 작업`}
                         title={`${item.name} 새 작업`}
@@ -1112,7 +1102,6 @@ export function App() {
           onClose={() => setOpening(false)}
         />
       )}
-      {treeProject && <RepositoryTreeDialog project={treeProject} onClose={() => setTreeProject(null)} />}
       {newTaskProject && (
         <NewTaskDialog
           project={newTaskProject}

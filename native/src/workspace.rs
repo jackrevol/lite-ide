@@ -1,12 +1,12 @@
 mod changes;
 mod chrome;
+mod deletion;
 mod diff;
 mod input;
 mod quota;
 mod sidebar;
 use chrome::{Icon, bar, icon, place_icon};
 mod fonts;
-mod graph;
 mod sessions;
 mod tasks;
 mod tools;
@@ -269,7 +269,6 @@ impl TreeState {
     fn switch_repo(&mut self, repo: usize) {
         let previous = self.repo_path().to_owned();
         self.view.switch(previous, &self.repos[repo]);
-        self.panel.ignored = Default::default();
         self.panel.diffs.clear();
         self.repo = repo;
         self.changes = None;
@@ -314,6 +313,7 @@ pub struct Workspace {
     directory: Option<PathBuf>,
     fixture_dir: Option<PathBuf>,
     dirty: bool,
+    deletions: HashMap<PathBuf, jobs::Job<deletion::Outcome>>,
     creating: Option<(jobs::Job<PathBuf>, Dialog)>,
     dialog: Option<Dialog>,
     monitor: Monitor,
@@ -342,6 +342,7 @@ impl Workspace {
             fixture_dir: None,
             dirty: false,
             creating: None,
+            deletions: HashMap::new(),
             dialog: None,
             monitor: Monitor::default(),
             last_refresh: Instant::now(),
@@ -364,6 +365,10 @@ impl Workspace {
     }
     fn register(&mut self, path: &Path) -> Result<usize> {
         let root = path.canonicalize()?;
+        anyhow::ensure!(
+            !self.deletions.keys().any(|p| root.starts_with(p)),
+            "삭제 중인 작업입니다."
+        );
         let trees = git::worktrees(&root)?;
         let current = trees
             .iter()
@@ -373,6 +378,9 @@ impl Workspace {
             .map_or(0, |(i, _)| i);
         let target = trees[current].root.clone();
         for tree in trees {
+            if self.deletions.contains_key(&tree.root) {
+                continue;
+            }
             if let Some(existing) = self.trees.iter_mut().find(|s| s.tree.root == tree.root) {
                 existing.tree.branch = tree.branch;
                 continue;
@@ -1014,6 +1022,7 @@ impl Workspace {
                         .any(|s| s.child && s.status.active())
             }));
         }
+        self.poll_deletions();
         self.poll_create(ctx);
         self.update(ctx);
         self.poll_tools(ctx);
@@ -1058,7 +1067,10 @@ impl Workspace {
                     C::from_rgb(22, 22, 23)
                 }))
                 .show(ctx, |ui| {
-                    ui.push_id(self.index, |ui| self.changes(ui));
+                    ui.push_id(
+                        self.trees.get(self.index).map(|s| e::Id::new(&s.tree.root)),
+                        |ui| self.changes(ui),
+                    );
                 });
             let w = right.response.rect.width();
             if (self.saved.preferences.right - w).abs() > 1. && !ctx.input(|i| i.pointer.any_down())
@@ -1074,7 +1086,10 @@ impl Workspace {
                     .inner_margin(0),
             )
             .show(ctx, |ui| {
-                ui.push_id(self.index, |ui| self.center(ui));
+                ui.push_id(
+                    self.trees.get(self.index).map(|s| e::Id::new(&s.tree.root)),
+                    |ui| self.center(ui),
+                );
             });
         let was_dialog = self.tools.open() || self.dialog.is_some();
         self.show_tools(ctx);
