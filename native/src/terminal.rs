@@ -298,6 +298,19 @@ impl Wheel {
     }
 }
 
+// 조합 중에는 PTY 커서가 아직 글자 앞에 있습니다. 화면에서만 조합 문자열을
+// 덧그린 뒤, 터미널 셀 너비와 실제 글꼴 너비를 모두 반영해 커서를 배치합니다.
+fn ime_layout(area: Rect, cell: egui::Vec2, mut start: egui::Pos2, width: f32) -> (Rect, Rect) {
+    let right = area.right() - 2.;
+    if start.x + width > area.right() && start.y + 2. * cell.y <= area.bottom() {
+        start = egui::pos2(area.left(), start.y + cell.y);
+    }
+    start.x = start.x.min(right - width);
+    let preview = Rect::from_min_size(start, vec2(width, cell.y));
+    let caret = Rect::from_min_size(preview.right_top(), vec2(2., cell.y));
+    (preview, caret)
+}
+
 pub struct Terminal {
     foreground: Arc<AtomicBool>,
     child: Box<dyn Child + Send + Sync>,
@@ -729,41 +742,39 @@ impl Terminal {
             }
         }
         let (y, x) = screen.cursor_position();
-        let cursor = Rect::from_min_size(position(y, x), cell);
         if ui.is_enabled()
             && !self.closed
             && screen.scrollback() == 0
             && !ui.ctx().wants_keyboard_input()
         {
+            let tint = if dark {
+                C::from_rgb(161, 180, 238)
+            } else {
+                C::from_rgb(82, 102, 140)
+            };
+            let preedit = self
+                .composing()
+                .then(|| painter.layout_no_wrap(self.composition.clone(), font, tint));
+            let width = preedit.as_ref().map_or(0., |text| {
+                let cols = unicode_width::UnicodeWidthStr::width(self.composition.as_str());
+                text.size().x.max(cols as f32 * cell.x)
+            });
+            let (preview, cursor) = ime_layout(area, cell, position(y, x), width);
+            if let Some(text) = preedit {
+                painter.rect_filled(preview, 0, ui.visuals().extreme_bg_color);
+                let rect =
+                    egui::Align2::LEFT_CENTER.anchor_size(preview.left_center(), text.size());
+                painter.galley(rect.min, text, tint);
+            }
+            // egui-winit은 OS의 후보 창 위치에 rect를 사용합니다.
             ui.output_mut(|o| {
                 o.ime = Some(egui::output::IMEOutput {
-                    rect: area,
+                    rect: cursor,
                     cursor_rect: cursor,
                 })
             });
-            if !screen.hide_cursor() {
-                painter.rect_filled(
-                    Rect::from_min_size(cursor.min, vec2(2., 17.)),
-                    0,
-                    if dark {
-                        C::from_rgb(161, 180, 238)
-                    } else {
-                        C::from_rgb(82, 102, 140)
-                    },
-                );
-            }
-            if !self.composition.is_empty() {
-                painter.text(
-                    cursor.left_center(),
-                    egui::Align2::LEFT_CENTER,
-                    &self.composition,
-                    font,
-                    if dark {
-                        C::from_rgb(161, 180, 238)
-                    } else {
-                        C::from_rgb(82, 102, 140)
-                    },
-                );
+            if self.composing() || !screen.hide_cursor() {
+                painter.rect_filled(Rect::from_min_size(cursor.min, vec2(2., 17.)), 0, tint);
             }
         }
         Ok(())
@@ -822,6 +833,24 @@ mod tests {
                 "터미널 출력 대기 실패 {marker}"
             );
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn ime_caret_follows_the_preview_and_stays_inside_the_terminal() {
+        let area = Rect::from_min_size(egui::Pos2::ZERO, vec2(80., 60.));
+        let cell = vec2(8., 20.);
+        let pos = egui::pos2(16., 0.);
+        assert_eq!(ime_layout(area, cell, pos, 0.).1.min, pos);
+        for (start, end) in [
+            (pos, egui::pos2(32., 0.)),
+            (egui::pos2(72., 0.), egui::pos2(16., 20.)),
+            (egui::pos2(72., 40.), egui::pos2(78., 40.)),
+        ] {
+            let (preview, caret) = ime_layout(area, cell, start, 16.);
+            assert_eq!(caret.min, end);
+            assert_eq!(caret.min, preview.right_top());
+            assert!(area.contains_rect(caret));
         }
     }
 

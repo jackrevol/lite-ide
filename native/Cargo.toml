@@ -1,6 +1,6 @@
 [package]
 name = "lite-ide-native"
-version = "0.19.10"
+version = "0.19.11"
 edition = "2024"
 publish = false
 
@@ -12,6 +12,7 @@ glutin = "0.32"
 glutin-winit = "0.5"
 portable-pty = "0.9"
 vt100 = "0.18"
+unicode-width = "0.2"
 png = "0.18"
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
@@ -31,6 +32,8 @@ rusty-leveldb = "4"
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys = "0.6"
 memmap2 = "0.9"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent"] }
 
 [target."cfg(windows)".dependencies]
 winrt-toast = "0.1"

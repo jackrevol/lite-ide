@@ -18,6 +18,7 @@ enum Step {
     Reconnect(usize),
     Launch,
     Prompt,
+    Composing,
     Input,
     Question,
     Answer(usize),
@@ -124,7 +125,35 @@ impl Benchmark {
         match self.step {
             Step::Prompt if term.text().contains("codex>") => {
                 ui.egui_winit.egui_input_mut().events.extend([
-                    Event::Ime(egui::ImeEvent::Commit("검증_".into())),
+                    Event::Ime(egui::ImeEvent::Enabled),
+                    Event::Ime(egui::ImeEvent::Preedit("한".into())),
+                ]);
+                self.step = Step::Composing;
+                ctx.request_repaint();
+            }
+            Step::Composing => {
+                ensure!(
+                    term.composing() && !term.text().contains("codex> 한"),
+                    "한글 조합 중 조기 전송"
+                );
+                let events = &mut ui.egui_winit.egui_input_mut().events;
+                events.push(Event::Ime(egui::ImeEvent::Disabled));
+                events.push(Event::Ime(egui::ImeEvent::Commit("한".into())));
+                #[cfg(target_os = "macos")]
+                {
+                    // 한글 확정에 사용된 ? 키를 winit이 별도 문자로 보내지 않은 경우입니다.
+                    let mut punctuation = crate::macos_ime::Punctuation::default();
+                    let start = events.len() - 1;
+                    punctuation.update(events, start, Some((1., '?')));
+                    punctuation.finish(events);
+                }
+                #[cfg(not(target_os = "macos"))]
+                events.push(Event::Text("?".into()));
+                events.extend([
+                    Event::Ime(egui::ImeEvent::Disabled),
+                    Event::Ime(egui::ImeEvent::Preedit("글".into())),
+                    Event::Ime(egui::ImeEvent::Commit("글".into())),
+                    Event::Text("!_".into()),
                     key(Key::R, true),
                     Event::Ime(egui::ImeEvent::Commit("INPUT".into())),
                     key(Key::Enter, false),
@@ -134,7 +163,7 @@ impl Benchmark {
             Step::Input if term.text().contains("OK") => {
                 ensure!(
                     term.text().matches("RETRY").count() == 1
-                        && term.text().matches("검증_INPUT").count() == 1,
+                        && term.text().matches("한?글!_INPUT").count() == 1,
                     "Ctrl+R 또는 재연결 전후 입력 중복·누락"
                 );
                 ui.egui_winit
@@ -330,6 +359,7 @@ impl Benchmark {
     }
     pub fn verify(&mut self, ws: &mut Workspace, ui: &EguiGlow, size: [u32; 2]) -> Result<bool> {
         match self.step {
+            Step::Composing => self.screenshot(ui, size, "ime")?,
             Step::Reconnect(i) => {
                 if i == 4 {
                     ensure!(
@@ -350,7 +380,7 @@ impl Benchmark {
             Step::Back => {
                 ensure!(
                     ws.tab() == Tab::Terminal(Kind::Codex)
-                        && ws.codex()?.text().contains("검증_INPUT"),
+                        && ws.codex()?.text().contains("한?글!_INPUT"),
                     "탭 복귀 후 출력 유실"
                 );
                 self.step = if std::env::var_os("LITE_NATIVE_UI_FIXTURE").is_some()

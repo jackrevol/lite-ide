@@ -1639,7 +1639,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lite-ide-native"
-version = "0.19.10"
+version = "0.19.11"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1652,6 +1652,8 @@ dependencies = [
  "glutin-winit",
  "mac-notification-sys",
  "memmap2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "png",
  "portable-pty",
  "rfd",
@@ -1663,6 +1665,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tungstenite",
+ "unicode-width",
  "url",
  "vt100",
  "winresource",

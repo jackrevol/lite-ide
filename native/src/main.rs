@@ -6,6 +6,8 @@ mod codex;
 mod desktop;
 mod git;
 mod jobs;
+#[cfg(target_os = "macos")]
+mod macos_ime;
 mod storage;
 mod terminal;
 mod update;
@@ -36,6 +38,8 @@ use workspace::Workspace;
 const MINT: egui::Color32 = egui::Color32::from_rgb(108, 177, 123);
 
 struct Display {
+    #[cfg(target_os = "macos")]
+    punctuation: macos_ime::Punctuation,
     ui: EguiGlow,
     surface: Surface<WindowSurface>,
     gl: PossiblyCurrentContext,
@@ -113,6 +117,8 @@ impl Display {
             window.set_visible(true)
         }
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            punctuation: Default::default(),
             ui,
             surface,
             gl,
@@ -155,6 +161,9 @@ impl App {
             );
             bench.prepare(&mut self.workspace, &mut d.ui)?;
         }
+        #[cfg(target_os = "macos")]
+        d.punctuation
+            .finish(&mut d.ui.egui_winit.egui_input_mut().events);
         self.workspace
             .route_input(&d.ui.egui_ctx, d.ui.egui_winit.egui_input_mut());
         // egui가 프레임의 갱신 예약을 초기화한 뒤 수신해야 새 PTY 출력의 깨우기가 유실되지 않습니다.
@@ -230,6 +239,13 @@ impl ApplicationHandler<Instant> for App {
         let clipboard_key = modifiers.command
             && matches!(&event,WindowEvent::KeyboardInput{event,..} if event.state.is_pressed() && event.physical_key==winit::keyboard::KeyCode::KeyV);
         let repaint = d.ui.on_window_event(&d.window, &event).repaint;
+        #[cfg(target_os = "macos")]
+        if matches!(event, WindowEvent::Ime(winit::event::Ime::Commit(_)))
+            || matches!(&event, WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state.is_pressed())
+        {
+            d.punctuation
+                .observe(&mut d.ui.egui_winit.egui_input_mut().events, before);
+        }
         // egui-winit은 클립보드가 이미지뿐이면 붙여넣기 이벤트를 만들지 않습니다.
         if clipboard_key && d.ui.egui_winit.egui_input().events.len() == before {
             d.ui.egui_winit
