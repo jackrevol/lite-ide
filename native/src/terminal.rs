@@ -46,11 +46,7 @@ impl Kind {
             Self::Codex => {
                 let mut c = CommandBuilder::new(crate::codex::executable());
                 #[cfg(target_os = "macos")]
-                {
-                    // Finder에서 실행해도 Homebrew로 설치한 Codex를 찾을 수 있게 합니다.
-                    let path = std::env::var("PATH").unwrap_or_default();
-                    c.env("PATH", format!("{path}:/opt/homebrew/bin:/usr/local/bin"));
-                }
+                c.env("PATH", crate::codex::search_path());
                 c.args(["--config", "tui.animations=false"]);
                 c
             }

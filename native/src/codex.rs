@@ -74,21 +74,27 @@ impl Write for Pipes {
     }
 }
 
-fn server() -> Command {
-    let mut cmd = Command::new(executable());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
+// Finder에서 시작한 앱에도 Codex와 하위 프로세스가 사용하는 brew, node 경로를 제공합니다.
+#[cfg(target_os = "macos")]
+pub fn search_path() -> std::ffi::OsString {
+    let mut path = std::env::var_os("PATH").unwrap_or_default();
+    if !path.is_empty() {
+        path.push(":");
     }
+    path.push("/opt/homebrew/bin:/usr/local/bin");
+    path
+}
+
+pub fn command(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = crate::jobs::command(program);
     #[cfg(target_os = "macos")]
-    cmd.env(
-        "PATH",
-        format!(
-            "{}:/opt/homebrew/bin:/usr/local/bin",
-            std::env::var("PATH").unwrap_or_default()
-        ),
-    );
+    cmd.env("PATH", search_path());
+    cmd
+}
+
+fn server() -> Command {
+    let mut cmd = command(&executable());
     cmd.arg("app-server").stderr(Stdio::null());
     cmd
 }

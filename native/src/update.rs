@@ -1,9 +1,13 @@
-use crate::jobs::{command, output};
+use crate::{
+    codex,
+    jobs::{command, output},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -272,42 +276,66 @@ fn unpack(path: &Path, v: &str, staging: &Path, dir: &Path) -> Result<()> {
 pub fn cli() -> Result<()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap();
-    let binary = crate::codex::executable();
-    let current = output(command(&binary).arg("--version"))?;
+    update_cli(&codex::executable(), |url| {
+        Ok(serde_json::from_str(&output(&mut curl(url, "5"))?)?)
+    })
+}
+
+fn update_cli(binary: &Path, metadata: impl FnOnce(&str) -> Result<Value>) -> Result<()> {
+    let current = output(codex::command(binary).arg("--version"))?;
     let current = version(
         current
             .split_whitespace()
             .nth(1)
             .context("Codex 버전 확인 실패")?,
     )?;
-    let data: Value = serde_json::from_str(&output(&mut curl(
-        "https://registry.npmjs.org/@openai/codex/latest",
-        "5",
-    ))?)?;
+    let path = binary.canonicalize().unwrap_or_else(|_| binary.to_owned());
+    // npm과 Homebrew 게시 시점이 다르므로 실제로 설치 가능한 버전과 비교합니다.
+    let registry =
+        if cfg!(target_os = "macos") && path.ancestors().any(|p| p.ends_with("Caskroom/codex")) {
+            "https://formulae.brew.sh/api/cask/codex.json"
+        } else {
+            "https://registry.npmjs.org/@openai/codex/latest"
+        };
+    let data = metadata(registry)?;
     if current >= version(data["version"].as_str().unwrap_or(""))? {
         return Ok(());
     }
-    let mut cmd = command(&binary);
-    if let Ok(path) = binary.canonicalize()
-        && let Some(root) = path
-            .ancestors()
-            .find(|p| p.ends_with("@openai/codex") && p.join("bin/codex.js").is_file())
+    let mut cmd = if let Some(root) = path
+        .ancestors()
+        .find(|p| p.ends_with("@openai/codex") && p.join("bin/codex.js").is_file())
     {
-        cmd = command("node");
+        let mut cmd = codex::command(Path::new("node"));
         cmd.arg(root.join("bin/codex.js"));
-    }
+        cmd
+    } else {
+        codex::command(binary)
+    };
+    // 설치 출력이 많아도 파이프가 차서 대기하지 않도록 임시 파일에 받습니다.
+    let mut stderr = tempfile::tempfile()?;
     let mut child = cmd
         .env("CODEX_NON_INTERACTIVE", "1")
         .env("CI", "1")
         .arg("update")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr.try_clone()?)
         .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         if let Some(exit) = child.try_wait()? {
-            ensure!(exit.success(), "Codex 업데이트 실패");
+            if !exit.success() {
+                let start = stderr.metadata()?.len().saturating_sub(2048);
+                stderr.seek(SeekFrom::Start(start))?;
+                let mut tail = Vec::new();
+                stderr.take(2048).read_to_end(&mut tail)?;
+                let message = String::from_utf8_lossy(&tail);
+                let reason = message.trim().lines().last().unwrap_or_default();
+                bail!(
+                    "Codex 업데이트 실패 ({exit}) {}",
+                    reason.chars().take(240).collect::<String>()
+                )
+            }
             return Ok(());
         }
         if Instant::now() > deadline {
@@ -321,6 +349,62 @@ pub fn cli() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codex_update_uses_install_source_and_gui_path() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir()?;
+        let cask = dir.path().join("Caskroom/codex/0.177.4/bin/codex");
+        let binary = dir.path().join("codex");
+        let marker = dir.path().join("updated");
+        fs::create_dir_all(cask.parent().unwrap())?;
+        fs::write(
+            &cask,
+            r#"#!/bin/sh
+set -eu
+case "$PATH" in
+    */opt/homebrew/bin:/usr/local/bin) ;;
+    *) echo "missing brew path" >&2; exit 1 ;;
+esac
+if [ "$1" = "--version" ]; then
+    echo "codex-cli 0.177.4"
+    exit 0
+fi
+test "$1" = update
+test "$CODEX_NON_INTERACTIVE" = 1
+touch "$(dirname "$0")/updated"
+"#,
+        )?;
+        fs::set_permissions(&cask, fs::Permissions::from_mode(0o755))?;
+        symlink(&cask, &binary)?;
+        for latest in ["0.177.4", "0.178.0"] {
+            update_cli(&binary, |url| {
+                assert_eq!(url, "https://formulae.brew.sh/api/cask/codex.json");
+                Ok(serde_json::json!({"version": latest}))
+            })?;
+            assert_eq!(marker.exists(), latest == "0.178.0");
+        }
+
+        let standalone = dir.path().join("standalone");
+        fs::write(
+            &standalone,
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.177.4"; exit 0; fi
+echo "installation failed" >&2
+exit 1
+"#,
+        )?;
+        fs::set_permissions(&standalone, fs::Permissions::from_mode(0o755))?;
+        let error = update_cli(&standalone, |url| {
+            assert_eq!(url, "https://registry.npmjs.org/@openai/codex/latest");
+            Ok(serde_json::json!({"version": "0.178.0"}))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("installation failed"));
+        Ok(())
+    }
+
     #[test]
     fn strict_versions_and_hashes() -> Result<()> {
         assert!(version("0.20.0")? > version("0.9.8")?);

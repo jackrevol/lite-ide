@@ -60,14 +60,15 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 - **YOLO 모드**로 Codex 대화를 시작하거나 재개합니다. 서브에이전트에 후속 지시를 보낼 때도 같은 권한을 요청합니다. 이 모드에서는 Codex가 별도의 승인이나 샌드박스 없이 명령을 실행할 수 있습니다. 신뢰할 수 있는 작업에서만 사용해 주세요. Codex 전역 설정은 변경하지 않습니다.
 - 텍스트 미리보기는 1 MiB까지 지원합니다. 네이티브 창의 제목 표시줄과 egui 터미널을 사용하므로 기존 xterm과 일부 조작 방식이 다릅니다.
 - **설정 → 일반 → 업데이트 확인 및 설치**로 새 버전을 확인합니다. 설치 파일의 SHA-256을 검사하고 macOS는 앱 ID, 버전과 서명도 검사합니다. 개발 실행에서는 앱을 교체하지 않습니다.
+- **설정 → 일반 → Codex CLI 자동 업데이트**를 켜면 새 대화를 시작할 때 CLI 버전을 확인합니다. macOS에서 Homebrew로 설치한 Codex는 Homebrew 배포 버전과 비교하고, 그 외에는 npm 최신 안정 버전과 비교합니다. 업데이트에 실패하면 오류를 표시하고 기존 CLI로 시작합니다.
 - [이전 Electron판](docs/electron.md)은 `npm ci` 후 `npm run start:electron`으로 실행할 수 있습니다.
 
 ## 패키징
 
 | 대상 | 빌드 명령 | 설치 파일 |
 | --- | --- | --- |
-| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.19.7-win-x64.exe` |
-| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.19.7-mac-arm64.dmg` |
+| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.19.8-win-x64.exe` |
+| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.19.8-mac-arm64.dmg` |
 
 Windows 빌드는 MSVC와 NSIS를 사용합니다. 설치 폴더는 `%LOCALAPPDATA%\Programs\Lite IDE Native`이며 기존 Electron 설치 폴더를 유지합니다. macOS에서 Windows로 교차 빌드하려면 `mingw-w64`, `makensis`, Rust의 `x86_64-pc-windows-gnu` 대상이 필요합니다.
 

@@ -33,9 +33,13 @@ if (command === 'metadata') {
   const names = await prepareInstallers(directory, version)
   const notes = `main 커밋 ${sha}에서 자동 빌드했습니다.
 
-## Codex 대화 복구와 YOLO 모드
+## Codex CLI 자동 업데이트
 
-- 저장된 대화 ID를 찾지 못해 재연결이 실패하던 문제를 수정했습니다. 해당 Worktree에 메인 대화가 하나만 있으면 자동으로 복구합니다. 여러 개라면 **대화 목록**에서 직접 선택해 주세요.
+- macOS에서 Finder로 앱을 열었을 때 Codex 업데이트가 Homebrew나 Node.js를 찾지 못하던 문제를 수정했습니다.
+- Homebrew로 설치한 Codex는 Homebrew에 새 버전이 배포된 뒤에만 업데이트합니다. 설치에 실패하면 종료 상태와 오류 메시지를 표시합니다.
+
+## 실행 권한 안내
+
 - **새 대화와 기존 대화 재개 시 YOLO 모드를 적용합니다.** 서브에이전트에 후속 지시를 보낼 때도 같은 권한을 요청합니다. Codex가 별도 승인이나 샌드박스 없이 명령을 실행할 수 있으므로 신뢰할 수 있는 작업에서만 사용해 주세요. Codex 전역 설정은 변경하지 않습니다.
 
 ## 설치 파일
