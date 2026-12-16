@@ -68,8 +68,8 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 
 | 대상 | 빌드 명령 | 설치 파일 |
 | --- | --- | --- |
-| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.19.11-win-x64.exe` |
-| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.19.11-mac-arm64.dmg` |
+| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.19.12-win-x64.exe` |
+| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.19.12-mac-arm64.dmg` |
 
 Windows 빌드는 MSVC와 NSIS를 사용합니다. 설치 폴더는 `%LOCALAPPDATA%\Programs\Lite IDE Native`이며 기존 Electron 설치 폴더를 유지합니다. macOS에서 Windows로 교차 빌드하려면 `mingw-w64`, `makensis`, Rust의 `x86_64-pc-windows-gnu` 대상이 필요합니다.
 
@@ -79,6 +79,6 @@ macOS 설치 파일은 Apple Silicon 전용입니다. 앱은 임시 서명을 �
 
 ## 검증
 
-`npm run test:ui`는 창을 숨긴 상태에서 실제 PTY로 한글 조합과 물음표·느낌표 입력, 질문 응답 키의 순서, 설정·빠른 이동·새 작업·검색·변경 패널 단축키, 재연결 중 화면과 여러 저장소 탭, 긴 파일명의 탭 닫기와 복귀, 연속 출력 및 중단을 검사합니다. 실제 모델에 요청을 보내지 않습니다. `npm run test:codex`는 로그인한 Codex의 읽기 전용 조회와 프록시 인증을, `npm run test:browser`는 Chrome과 Playwright MCP 연결을 검사합니다. [네이티브 검증 안내](native/README.md)에 Rust 통합 검사와 자원 측정 절차가 있습니다.
+`npm run test:ui`는 창을 숨긴 상태에서 실제 PTY로 한글 조합과 물음표·느낌표 입력, 응답이 지연되는 동안 문장 중간에 한글과 기호 삽입 및 좌우 이동, 질문 응답 키의 순서, 설정·빠른 이동·새 작업·검색·변경 패널 단축키, 재연결 중 화면과 여러 저장소 탭, 긴 파일명의 탭 닫기와 복귀, 연속 출력 및 중단을 검사합니다. 실제 모델에 요청을 보내지 않습니다. `npm run test:codex`는 로그인한 Codex의 읽기 전용 조회와 프록시 인증을, `npm run test:browser`는 Chrome과 Playwright MCP 연결을 검사합니다. [네이티브 검증 안내](native/README.md)에 Rust 통합 검사와 자원 측정 절차가 있습니다.
 
 기존 코드까지 검사하려면 `npm ci` 후 `npm run typecheck`, `npm test`, `npm run build`, `npm run test:ui`, `npm run test:ui -- --electron`을 실행합니다.

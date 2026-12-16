@@ -20,6 +20,11 @@ enum Step {
     Prompt,
     Composing,
     Input,
+    Insert,
+    InsertPreedit,
+    InsertSymbol,
+    InsertNext,
+    InsertDone,
     Question,
     Answer(usize),
     Confirm,
@@ -166,6 +171,48 @@ impl Benchmark {
                         && term.text().matches("한?글!_INPUT").count() == 1,
                     "Ctrl+R 또는 재연결 전후 입력 중복·누락"
                 );
+                ui.egui_winit
+                    .egui_input_mut()
+                    .events
+                    .extend([Event::Text("/ime-insert".into()), key(Key::Enter, false)]);
+                self.step = Step::Insert;
+            }
+            Step::Insert if term.text().contains("앞뒤") => {
+                ui.egui_winit.egui_input_mut().events.extend([
+                    Event::Ime(egui::ImeEvent::Enabled),
+                    Event::Ime(egui::ImeEvent::Preedit("ㅎ".into())),
+                    Event::Ime(egui::ImeEvent::Preedit("한".into())),
+                ]);
+                self.step = Step::InsertPreedit;
+                ctx.request_repaint();
+            }
+            Step::InsertPreedit => {
+                ui.egui_winit.egui_input_mut().events.extend([
+                    Event::Ime(egui::ImeEvent::Disabled),
+                    Event::Ime(egui::ImeEvent::Commit("한".into())),
+                    Event::Text("?".into()),
+                ]);
+                self.step = Step::InsertSymbol;
+                ctx.request_repaint();
+            }
+            Step::InsertSymbol => {
+                ui.egui_winit
+                    .egui_input_mut()
+                    .events
+                    .push(Event::Ime(egui::ImeEvent::Preedit("글".into())));
+                self.step = Step::InsertNext;
+                ctx.request_repaint();
+            }
+            Step::InsertNext => {
+                ui.egui_winit.egui_input_mut().events.extend([
+                    Event::Ime(egui::ImeEvent::Disabled),
+                    Event::Ime(egui::ImeEvent::Commit("글".into())),
+                    key(Key::ArrowLeft, false),
+                    key(Key::ArrowRight, false),
+                ]);
+                self.step = Step::InsertDone;
+            }
+            Step::InsertDone if term.text().contains("앞한?글뒤") => {
                 ui.egui_winit
                     .egui_input_mut()
                     .events
@@ -360,6 +407,9 @@ impl Benchmark {
     pub fn verify(&mut self, ws: &mut Workspace, ui: &EguiGlow, size: [u32; 2]) -> Result<bool> {
         match self.step {
             Step::Composing => self.screenshot(ui, size, "ime")?,
+            Step::InsertPreedit => self.screenshot(ui, size, "ime-insert")?,
+            Step::InsertSymbol => self.screenshot(ui, size, "ime-symbol")?,
+            Step::InsertNext => self.screenshot(ui, size, "ime-next")?,
             Step::Reconnect(i) => {
                 if i == 4 {
                     ensure!(

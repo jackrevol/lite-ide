@@ -1,4 +1,5 @@
 mod find;
+mod ime;
 use anyhow::Result;
 use egui::{Color32 as C, Event, ImeEvent, Key, Rect, vec2};
 pub use find::Search;
@@ -298,16 +299,18 @@ impl Wheel {
     }
 }
 
-// 조합 중에는 PTY 커서가 아직 글자 앞에 있습니다. 화면에서만 조합 문자열을
-// 덧그린 뒤, 터미널 셀 너비와 실제 글꼴 너비를 모두 반영해 커서를 배치합니다.
+// PTY 커서에서 시작해 아직 터미널에 반영되지 않은 셀 뒤에 화면 커서를 둡니다.
 fn ime_layout(area: Rect, cell: egui::Vec2, mut start: egui::Pos2, width: f32) -> (Rect, Rect) {
-    let right = area.right() - 2.;
     if start.x + width > area.right() && start.y + 2. * cell.y <= area.bottom() {
         start = egui::pos2(area.left(), start.y + cell.y);
     }
-    start.x = start.x.min(right - width);
+    start.x = start.x.min(area.right() - width);
     let preview = Rect::from_min_size(start, vec2(width, cell.y));
-    let caret = Rect::from_min_size(preview.right_top(), vec2(2., cell.y));
+    // 삽입점 오른쪽 글자의 첫 획을 가리지 않도록 셀 경계 직전에 그립니다.
+    let caret = Rect::from_min_size(
+        egui::pos2((preview.right() - 1.).max(area.left()), preview.top()),
+        vec2(1., cell.y),
+    );
     (preview, caret)
 }
 
@@ -320,6 +323,7 @@ pub struct Terminal {
     parser: Parser<Replies>,
     wheel: Wheel,
     composition: String,
+    echo: ime::Echo,
     pub closed: bool,
     pub packets: u64,
     pub waiting: bool,
@@ -384,6 +388,7 @@ impl Terminal {
             parser,
             wheel: Wheel::default(),
             composition: String::new(),
+            echo: Default::default(),
             closed: false,
             packets: 0,
             waiting: false,
@@ -392,13 +397,17 @@ impl Terminal {
         })
     }
 
-    pub fn set_foreground(&self, visible: bool) {
+    pub fn set_foreground(&mut self, visible: bool) {
+        if !visible {
+            self.echo.clear();
+        }
         self.foreground.store(visible, Ordering::Relaxed);
     }
     pub fn receive(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());
         }
+        let previous = self.packets;
         while !self.closed {
             match self.inbox.try_recv() {
                 Ok(buf) => {
@@ -416,6 +425,9 @@ impl Terminal {
                     self.child.try_wait()?;
                 }
             }
+        }
+        if previous != self.packets {
+            self.echo.sync(self.parser.screen());
         }
         Ok(())
     }
@@ -502,9 +514,12 @@ impl Terminal {
             }
             return Ok(());
         }
-        self.input(event)
+        self.write_input(event, kind == Kind::Codex)
     }
     pub fn input(&mut self, event: &Event) -> Result<()> {
+        self.write_input(event, false)
+    }
+    fn write_input(&mut self, event: &Event, codex: bool) -> Result<()> {
         if self.closed {
             return Ok(());
         }
@@ -557,6 +572,7 @@ impl Terminal {
                         Key::Enter if cfg!(windows) && (m.ctrl || m.shift) => {
                             let modifier = u8::from(m.ctrl) * 8 + u8::from(m.shift) * 16;
                             self.waiting = false;
+                            self.echo.clear();
                             self.writer.write_all(
                                 format!(
                                     "\x1b[13;28;13;1;{modifier};1_\x1b[13;28;13;0;{modifier};1_"
@@ -600,6 +616,20 @@ impl Terminal {
         }
         self.parser.screen_mut().set_scrollback(0);
         self.writer.write_all(text.as_bytes())?;
+        if codex && matches!(event, Event::Ime(ImeEvent::Commit(_)) | Event::Text(_)) {
+            self.echo
+                .sent(self.parser.screen(), &text, matches!(event, Event::Ime(_)));
+        } else if matches!(
+            event,
+            Event::Key {
+                key: Key::ArrowLeft | Key::ArrowRight,
+                ..
+            }
+        ) {
+            self.echo.move_cursor(self.parser.screen());
+        } else {
+            self.echo.clear();
+        }
         Ok(())
     }
 
@@ -612,6 +642,7 @@ impl Terminal {
         let cols = (area.width() / cell.x).clamp(10., 500.) as u16;
         let size = (rows.try_into()?, cols.try_into()?);
         if self.parser.screen().size() != size {
+            self.echo.clear();
             if !self.closed {
                 self.master.resize(PtySize {
                     rows,
@@ -683,6 +714,24 @@ impl Terminal {
         // 같은 프레임의 반복 문자는 레이아웃을 공유하고 각 셀의 색상만 적용합니다.
         let mut glyphs = std::collections::HashMap::new();
         let position = |r: u16, c: u16| area.min + vec2(c as f32 * cell.x, r as f32 * cell.y);
+        let (y, x) = screen.cursor_position();
+        let editing = ui.is_enabled()
+            && !self.closed
+            && screen.scrollback() == 0
+            && !ui.ctx().wants_keyboard_input();
+        if !editing {
+            self.echo.clear();
+        }
+        let pending = self.echo.preview();
+        let composition = self.composition.as_str();
+        let inserting = editing && (!pending.is_empty() || !composition.is_empty());
+        let width = if inserting {
+            use unicode_width::UnicodeWidthStr;
+            (pending.width() + composition.width()) as f32 * cell.x
+        } else {
+            0.
+        };
+        let (preview, cursor) = ime_layout(area, cell, position(y, x), width);
         for r in 0..rows {
             for c in 0..cols {
                 let Some(ch) = screen.cell(r, c) else {
@@ -701,7 +750,11 @@ impl Terminal {
                         fg = ui.visuals().extreme_bg_color;
                     }
                 }
-                let pos = position(r, c);
+                let mut pos = position(r, c);
+                // 조합 중에도 뒤쪽 글자와 속성을 그대로 유지하고 표시 위치만 옮깁니다.
+                if inserting && r == y && c >= x && preview.top() == pos.y {
+                    pos.x += width;
+                }
                 let rect =
                     Rect::from_min_size(pos, vec2(if ch.is_wide() { 16. } else { 8. }, cell.y));
                 if bg != C::TRANSPARENT {
@@ -741,30 +794,38 @@ impl Terminal {
                 );
             }
         }
-        let (y, x) = screen.cursor_position();
-        if ui.is_enabled()
-            && !self.closed
-            && screen.scrollback() == 0
-            && !ui.ctx().wants_keyboard_input()
-        {
+        if editing {
             let tint = if dark {
                 C::from_rgb(161, 180, 238)
             } else {
                 C::from_rgb(82, 102, 140)
             };
-            let preedit = self
-                .composing()
-                .then(|| painter.layout_no_wrap(self.composition.clone(), font, tint));
-            let width = preedit.as_ref().map_or(0., |text| {
-                let cols = unicode_width::UnicodeWidthStr::width(self.composition.as_str());
-                text.size().x.max(cols as f32 * cell.x)
-            });
-            let (preview, cursor) = ime_layout(area, cell, position(y, x), width);
-            if let Some(text) = preedit {
-                painter.rect_filled(preview, 0, ui.visuals().extreme_bg_color);
-                let rect =
-                    egui::Align2::LEFT_CENTER.anchor_size(preview.left_center(), text.size());
-                painter.galley(rect.min, text, tint);
+            if inserting {
+                let bg = screen.cell(y, x).map_or(Color::Default, |ch| ch.bgcolor());
+                let input_bg = color(bg, ui.visuals().extreme_bg_color, dark);
+                painter.rect_filled(preview, 0, input_bg);
+                let mut pos = preview.left_center();
+                // 확정된 글자와 조합 글자 모두 터미널과 같은 셀 간격을 사용합니다.
+                for ch in pending.chars() {
+                    painter.text(
+                        pos,
+                        egui::Align2::LEFT_CENTER,
+                        ch,
+                        font.clone(),
+                        ui.visuals().text_color(),
+                    );
+                    pos.x +=
+                        unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1) as f32 * cell.x;
+                }
+                if !composition.is_empty() {
+                    painter.text(
+                        pos,
+                        egui::Align2::LEFT_CENTER,
+                        composition,
+                        font,
+                        ui.visuals().text_color(),
+                    );
+                }
             }
             // egui-winit은 OS의 후보 창 위치에 rect를 사용합니다.
             ui.output_mut(|o| {
@@ -773,8 +834,8 @@ impl Terminal {
                     cursor_rect: cursor,
                 })
             });
-            if self.composing() || !screen.hide_cursor() {
-                painter.rect_filled(Rect::from_min_size(cursor.min, vec2(2., 17.)), 0, tint);
+            if inserting || !screen.hide_cursor() {
+                painter.rect_filled(cursor.shrink2(vec2(0., 1.)), 0, tint);
             }
         }
         Ok(())
@@ -841,17 +902,68 @@ mod tests {
         let area = Rect::from_min_size(egui::Pos2::ZERO, vec2(80., 60.));
         let cell = vec2(8., 20.);
         let pos = egui::pos2(16., 0.);
-        assert_eq!(ime_layout(area, cell, pos, 0.).1.min, pos);
+        assert_eq!(ime_layout(area, cell, pos, 0.).1.right_top(), pos);
+        assert_eq!(ime_layout(area, cell, area.min, 0.).1.min, area.min);
         for (start, end) in [
             (pos, egui::pos2(32., 0.)),
             (egui::pos2(72., 0.), egui::pos2(16., 20.)),
-            (egui::pos2(72., 40.), egui::pos2(78., 40.)),
+            (egui::pos2(72., 40.), egui::pos2(80., 40.)),
         ] {
             let (preview, caret) = ime_layout(area, cell, start, 16.);
-            assert_eq!(caret.min, end);
-            assert_eq!(caret.min, preview.right_top());
+            assert_eq!(caret.right_top(), end);
+            assert_eq!(caret.right_top(), preview.right_top());
             assert!(area.contains_rect(caret));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ime_insertion_keeps_caret_and_suffix_aligned_across_redraws() -> Result<()> {
+        let ctx = egui::Context::default();
+        crate::workspace::style(&ctx);
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "read input"]);
+        let mut term = Terminal::open(&std::env::temp_dir(), cmd, ctx.clone())?;
+        // PTY 출력을 직접 단계별로 반영해 각 프레임의 커서와 뒤 글자 위치를 비교합니다.
+        let render = |term: &mut Terminal| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600., 200.))),
+                ..Default::default()
+            };
+            let frame = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| term.draw(ui).unwrap());
+            });
+            let caret = frame.platform_output.ime.unwrap().cursor_rect;
+            let suffix = frame.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == "뒤" => Some(t.pos.x),
+                _ => None,
+            });
+            (caret.right(), suffix)
+        };
+        render(&mut term);
+        term.parser.process("앞뒤\x1b[2D".as_bytes());
+        let (base, suffix) = render(&mut term);
+        assert_eq!(suffix, Some(base));
+        for s in ["ㅎ", "한", "", "한"] {
+            term.input(&Event::Ime(ImeEvent::Preedit(s.into())))?;
+            let x = if s.is_empty() { base } else { base + 16. };
+            assert_eq!(render(&mut term), (x, Some(x)));
+        }
+        term.route(
+            &ctx,
+            &Event::Ime(ImeEvent::Commit("한?".into())),
+            egui::Modifiers::NONE,
+            Kind::Codex,
+        )?;
+        let end = base + 24.;
+        for redraw in ["", "\r앞한뒤\x1b[2D", "\r앞한?뒤\x1b[2D"] {
+            term.parser.process(redraw.as_bytes());
+            term.echo.sync(term.parser.screen());
+            assert_eq!(render(&mut term), (end, Some(end)));
+        }
+        term.parser.process(b"\x1b[D");
+        assert_eq!(render(&mut term), (end - 8., Some(end)));
+        Ok(())
     }
 
     #[test]

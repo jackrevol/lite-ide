@@ -11,6 +11,7 @@ let input = '',
   timer
 let pasteBuffer = ''
 let questionKeys
+let imeKeys
 let images = []
 let files = []
 const prompt = () => process.stdout.write('codex> ')
@@ -64,6 +65,10 @@ function run(command) {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true, stdio: 'ignore' })
     process.stdout.write(`CHILD_PID:${child.pid}\r\n`)
     child.on('exit', () => process.stdout.write(`CHILD_EXIT:${child.pid}\r\n`))
+  } else if (command === '/ime-insert') {
+    imeKeys = ''
+    process.stdout.write('앞뒤\x1b[2D')
+    return
   } else if (command === '/question-keys') {
     questionKeys = ''
     process.stdout.write('\x1b]9;Question: fixture reply?\x07QUESTION_KEYS\r\n')
@@ -140,6 +145,19 @@ function typed(chunk) {
   }
 }
 process.stdin.on('data', (chunk) => {
+  if (imeKeys !== undefined) {
+    // 다음 입력까지 출력을 보류해 터미널 반영 전의 삽입 위치도 검사합니다.
+    imeKeys += chunk
+    const expected = '한?글\x1b[D\x1b[C'
+    if (!expected.startsWith(imeKeys)) {
+      process.stdout.write('ANSWER_ERROR ' + JSON.stringify(imeKeys) + '\r\n')
+    } else if (imeKeys === expected) {
+      process.stdout.write('\r앞한?글뒤\r\n')
+      imeKeys = undefined
+      prompt()
+    }
+    return
+  }
   if (questionKeys !== undefined) {
     questionKeys += chunk
     const newline = process.platform === 'win32'
