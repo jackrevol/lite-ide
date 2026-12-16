@@ -471,13 +471,16 @@ mod tests {
             })
         };
         let mut page = json!({"data":[
-            {"id":main,"cwd":root},
+            {"id":main,"cwd":root,"status":{"type":"idle"}},
             {"id":other,"cwd":root.parent()},
             {"id":other,"cwd":root,"ephemeral":true},
             {"id":other,"cwd":root,"attachedToThreadId":main},
             {"id":other,"cwd":root,"source":{"subAgent":{}}}
         ]});
-        assert_eq!(resolve(true, page.clone())?.as_deref(), Some(main));
+        assert_eq!(
+            resolve(true, page.clone())?,
+            Some((main.into(), Status::Idle))
+        );
         assert_eq!(resolve(false, page.clone())?, None);
         assert_eq!(resolve(true, json!({"data":[]}))?, None);
         page["nextCursor"] = json!("more");
@@ -486,7 +489,10 @@ mod tests {
         page["data"][1] = json!({"id":other,"cwd":root});
         assert_eq!(resolve(true, page.clone())?, None);
         page["data"][1]["id"] = json!(saved);
-        assert_eq!(resolve(false, page)?.as_deref(), Some(saved));
+        assert_eq!(
+            resolve(false, page)?,
+            Some((saved.into(), Status::Disconnected))
+        );
         Ok(())
     }
 
@@ -668,7 +674,11 @@ fn session_transcript_and_active_turn() {
     );
 }
 
-pub fn verify_thread(root: PathBuf, id: String, worktree: bool) -> Result<Option<String>> {
+pub fn verify_thread(
+    root: PathBuf,
+    id: String,
+    worktree: bool,
+) -> Result<Option<(String, Status)>> {
     if !valid_id(&id) {
         return Ok(None);
     }
@@ -684,12 +694,12 @@ fn resolve_thread(
     id: &str,
     worktree: bool,
     mut call: impl FnMut(&str, Value) -> Result<Value>,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, Status)>> {
     match call("thread/read", json!({"threadId":id,"includeTurns":false})) {
         Ok(result) => {
             return Ok(session(&result["thread"], root)
                 .filter(|s| !s.child && s.id == id)
-                .map(|s| s.id));
+                .map(|s| (s.id, s.status)));
         }
         Err(err) => {
             let message = err.to_string();
@@ -708,11 +718,11 @@ fn resolve_thread(
     )?;
     let mut main = sessions(&data, root);
     main.retain(|s| !s.child);
-    if main.iter().any(|s| s.id == id) {
-        return Ok(Some(id.into()));
+    if let Some(saved) = main.iter().find(|s| s.id == id) {
+        return Ok(Some((id.into(), saved.status)));
     }
     if worktree && data["nextCursor"].is_null() && main.len() == 1 {
-        return Ok(main.pop().map(|s| s.id));
+        return Ok(main.pop().map(|s| (s.id, s.status)));
     }
     Ok(None)
 }

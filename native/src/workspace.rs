@@ -148,6 +148,12 @@ impl Changes {
     }
 }
 
+enum Restore {
+    Pending,
+    Checking(jobs::Job<Option<(String, Status)>>),
+    OnSelect,
+}
+
 struct TreeState {
     tree: Worktree,
     sessions: sessions::Sessions,
@@ -156,10 +162,9 @@ struct TreeState {
     startup: Option<jobs::Startup>,
     preparing: Option<jobs::Job<()>>,
     cli_ready: bool,
-    verify: Option<jobs::Job<Option<String>>>,
     pending: Option<(String, Vec<PathBuf>)>,
     panel: tools::Panel,
-    reopen: bool,
+    restore: Option<Restore>,
     resume_error: Option<String>,
     task: Task,
     repos: Vec<PathBuf>,
@@ -420,10 +425,9 @@ impl Workspace {
                 startup: None,
                 preparing: None,
                 cli_ready: false,
-                verify: None,
                 pending: None,
                 panel: Default::default(),
-                reopen: task.reopen,
+                restore: task.reopen.then_some(Restore::Pending),
                 resume_error: None,
                 terminals: HashMap::new(),
                 tab: Tab::Terminal(if task.shell { Kind::Shell } else { Kind::Codex }),
@@ -457,7 +461,7 @@ impl Workspace {
             && s.terminals.is_empty()
             && !s.task.blocked
             && s.pending.is_none()
-            && !s.reopen
+            && s.restore.is_none()
             && s.preparing.is_none()
             && self.directory.is_some()
         {
@@ -465,7 +469,7 @@ impl Workspace {
                 self.launch(Kind::Shell, Launch::New, "", &[], ctx)?;
             } else if !s.task.thread.is_empty() {
                 s.resume_error = None;
-                s.reopen = true;
+                s.restore = Some(Restore::Pending);
             } else {
                 s.pending = Some((String::new(), Vec::new()));
             }
@@ -589,7 +593,7 @@ impl Workspace {
     }
     pub fn reconnect_fixture(&mut self, start: bool) {
         let tree = &mut self.trees[self.index];
-        tree.reopen = start;
+        tree.restore = start.then_some(Restore::Pending);
         tree.scanned = start;
         if start {
             self.saved.preferences.light = std::env::var_os("LITE_NATIVE_LIGHT").is_some();
@@ -792,7 +796,7 @@ impl Workspace {
             s.tree.project == s.tree.root
                 && s.terminals.is_empty()
                 && s.tab != Tab::Diff
-                && !s.reopen
+                && s.restore.is_none()
                 && s.pending.is_none()
                 && !s.task.blocked
                 && s.task.thread.is_empty()
@@ -827,7 +831,9 @@ impl Workspace {
                     return;
                 }
                 if kind == Kind::Codex
-                    && (state.reopen || state.preparing.is_some() || state.pending.is_some())
+                    && (state.restore.is_some()
+                        || state.preparing.is_some()
+                        || state.pending.is_some())
                 {
                     Frame::new()
                         .inner_margin(e::Margin::symmetric(12, 9))
@@ -840,7 +846,7 @@ impl Workspace {
                                         ui.ctx().request_repaint();
                                     }
                                 } else {
-                                    let label = if state.reopen {
+                                    let label = if state.restore.is_some() {
                                         "기존 Codex 세션에 다시 연결하는 중…"
                                     } else {
                                         "Codex 업데이트 확인 및 터미널 시작 중…"
@@ -932,8 +938,7 @@ impl Workspace {
                                         .clicked()
                                 {
                                     state.resume_error = None;
-                                    state.reopen = true;
-                                    state.verify = None;
+                                    state.restore = Some(Restore::Pending);
                                     self.monitor.refresh();
                                     ui.ctx().request_repaint();
                                 }

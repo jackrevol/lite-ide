@@ -277,8 +277,8 @@ impl Workspace {
             if s.task.blocked {
                 continue;
             }
-            if s.reopen && s.task.thread.is_empty() {
-                s.reopen = false;
+            if s.task.thread.is_empty() {
+                s.restore = None;
             }
             if self.monitor.report.root.as_os_str().is_empty() || !self.monitor.error.is_empty() {
                 continue;
@@ -291,40 +291,18 @@ impl Workspace {
                 s.cli_ready = true;
                 s.preparing = None;
             }
-            let action = if !s.reopen {
-                if s.pending.is_none() {
+            let action = match s.next_launch(ctx, &self.monitor.report, i == selected) {
+                Ok(Some(action)) => action,
+                Ok(None) => continue,
+                Err(err) => {
+                    s.resume_error = Some(err.to_string());
+                    s.restore = None;
+                    self.dirty = true;
                     continue;
                 }
-                Launch::New
-            } else if self.monitor.report.can_resume(&s.tree.root, &s.task.thread) {
-                Launch::Resume(s.task.thread.clone())
-            } else if let Some(job) = &s.verify {
-                let Some(result) = job.poll() else { continue };
-                s.verify = None;
-                match result {
-                    Ok(Some(id)) => Launch::Resume(id),
-                    error => {
-                        s.resume_error = Some(match error {
-                            Err(e) => format!("기존 대화 확인 실패 · {e}"),
-                            _ => "저장된 ID로 메인 대화를 확인할 수 없습니다.".into(),
-                        });
-                        s.reopen = false;
-                        self.dirty = true;
-                        continue;
-                    }
-                }
-            } else {
-                let path = s.tree.root.clone();
-                let id = s.task.thread.clone();
-                let worktree = path != s.tree.project;
-                s.verify = Some(Job::run(ctx, move || {
-                    crate::codex::verify_thread(path, id, worktree)
-                }));
-                continue;
             };
-            let reopen = s.reopen;
+            let reopen = s.restore.take().is_some();
             let (text, images) = s.pending.take().unwrap_or_default();
-            s.reopen = false;
             self.index = i;
             if let Err(e) = self.launch(Kind::Codex, action, &text, &images, ctx) {
                 if reopen {
@@ -851,6 +829,44 @@ impl Workspace {
 }
 
 impl TreeState {
+    fn next_launch(
+        &mut self,
+        ctx: &e::Context,
+        report: &crate::codex::Report,
+        selected: bool,
+    ) -> Result<Option<Launch>> {
+        let Some(restore) = &self.restore else {
+            return Ok(self.pending.as_ref().map(|_| Launch::New));
+        };
+        if !selected && matches!(restore, Restore::OnSelect) {
+            return Ok(None);
+        }
+        if selected && report.can_resume(&self.tree.root, &self.task.thread) {
+            return Ok(Some(Launch::Resume(self.task.thread.clone())));
+        }
+        if let Restore::Checking(job) = restore {
+            let Some(result) = job.poll() else {
+                return Ok(None);
+            };
+            let (id, status) = result
+                .map_err(|e| anyhow::anyhow!("기존 대화 확인 실패 · {e}"))?
+                .context("저장된 ID로 메인 대화를 확인할 수 없습니다.")?;
+            // 완료가 확인된 작업만 미룹니다. 실행 중이거나 상태가 불명확하면 바로 연결합니다.
+            if !selected && status.finished() {
+                self.restore = Some(Restore::OnSelect);
+                return Ok(None);
+            }
+            return Ok(Some(Launch::Resume(id)));
+        }
+        let path = self.tree.root.clone();
+        let id = self.task.thread.clone();
+        let worktree = path != self.tree.project;
+        self.restore = Some(Restore::Checking(Job::run(ctx, move || {
+            crate::codex::verify_thread(path, id, worktree)
+        })));
+        Ok(None)
+    }
+
     pub(super) fn terminal_search(&mut self, kind: Kind, ui: &mut Ui) {
         let Some(find) = self.panel.search.as_mut() else {
             return;
@@ -1131,6 +1147,70 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_finished_background_sessions_wait_for_selection() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        anyhow::ensure!(
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["init", "-q", "-b", "main"])
+                .status()?
+                .success()
+        );
+        let mut ws = Workspace::new(Some(&root));
+        ws.directory = Some(root.join("state"));
+        ws.monitor.fixture(&root);
+        let report = &ws.monitor.report;
+        let ctx = e::Context::default();
+        let id = report.sessions[0].id.clone();
+        let tree = &mut ws.trees[0];
+        tree.task.thread = id.clone();
+        for status in [
+            Status::Running,
+            Status::Waiting,
+            Status::Disconnected,
+            Status::Idle,
+            Status::Completed,
+        ] {
+            let saved = id.clone();
+            tree.restore = Some(Restore::Checking(Job::run(&ctx, move || {
+                Ok(Some((saved, status)))
+            })));
+            let start = Instant::now();
+            let action = loop {
+                let action = tree.next_launch(&ctx, report, false)?;
+                if action.is_some() || matches!(tree.restore, Some(Restore::OnSelect)) {
+                    break action;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            if matches!(status, Status::Idle | Status::Completed) {
+                assert!(action.is_none());
+                assert!(tree.next_launch(&ctx, report, false)?.is_none());
+                assert!(matches!(tree.restore, Some(Restore::OnSelect)));
+            } else {
+                assert!(matches!(action, Some(Launch::Resume(ref target)) if target == &id));
+            }
+        }
+        ws.persist();
+        let saved = State::load(ws.directory.as_ref().unwrap())?;
+        assert!(saved.tasks[&root].reopen);
+        assert_eq!(saved.tasks[&root].thread, id);
+        let tree = &mut ws.trees[0];
+        assert!(
+            matches!(tree.next_launch(&ctx, &ws.monitor.report, true)?, Some(Launch::Resume(target)) if target == id)
+        );
+        tree.restore = None;
+        tree.pending = Some(("첫 요청".into(), vec![]));
+        assert!(matches!(
+            tree.next_launch(&ctx, &ws.monitor.report, false)?,
+            Some(Launch::New)
+        ));
+        Ok(())
+    }
 
     #[test]
     fn missing_worktrees_stay_in_settings_and_keep_their_drafts() -> Result<()> {

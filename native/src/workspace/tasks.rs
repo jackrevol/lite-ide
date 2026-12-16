@@ -243,8 +243,8 @@ impl Workspace {
                 self.saved.projects.push(state.tree.project.clone());
             }
             let mut task = state.task.clone();
-            task.reopen =
-                state.reopen || state.terminals.get(&Kind::Codex).is_some_and(|t| !t.closed);
+            task.reopen = state.restore.is_some()
+                || state.terminals.get(&Kind::Codex).is_some_and(|t| !t.closed);
             if let Tab::Terminal(kind) = state.tab {
                 task.shell = kind == Kind::Shell
             }
@@ -355,11 +355,10 @@ impl Workspace {
         };
         self.start(kind, cmd, ctx)?;
         if kind == Kind::Codex {
-            self.trees[self.index].verify = None;
             self.trees[self.index].resume_error = None;
             self.trees[self.index].live = bridge.as_ref().map(|_| Status::Connecting);
             self.trees[self.index].bridge = bridge;
-            self.trees[self.index].reopen = false;
+            self.trees[self.index].restore = None;
         }
         if kind == Kind::Codex && resume.is_none() {
             if !prompt.is_empty() {
@@ -403,7 +402,7 @@ impl Workspace {
                 if kind == Kind::Codex {
                     state.bridge = None;
                     state.live = None;
-                    state.reopen = false;
+                    state.restore = None;
                 }
             }
             Dialog::Edit(mut task) => {

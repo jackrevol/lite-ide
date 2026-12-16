@@ -254,7 +254,10 @@ impl Workspace {
                                     MUTED
                                 },
                             );
-                            let detail = if matches!(status, Status::Connecting | Status::Connected | Status::Disconnected)
+                            let deferred = matches!(s.restore, Some(Restore::OnSelect)) && !active;
+                            let detail = if deferred {
+                                format!("선택 시 연결 · {}", s.tree.branch)
+                            } else if matches!(status, Status::Connecting | Status::Connected | Status::Disconnected)
                                 && s.bridge.is_some()
                             {
                                 format!("{} · {}", status.label(), s.tree.branch)
@@ -275,7 +278,7 @@ impl Workspace {
                             let row = row.on_hover_text(format!(
                                 "{} · {}",
                                 s.tree.root.display(),
-                                status.label()
+                                if deferred { "선택 시 연결" } else { status.label() }
                             ));
                             if row.clicked() {
                                 action = Some((i, Action::Select));

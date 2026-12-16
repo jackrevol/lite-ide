@@ -93,13 +93,16 @@ impl Display {
             });
             (surface, gl, loader)
         };
-        let ui = EguiGlow::new(
+        let mut ui = EguiGlow::new(
             events,
             Arc::new(loader),
             None,
             Some(window.scale_factor() as f32),
             false,
         );
+        // 글꼴 아틀라스의 초기 너비가 GPU의 최대 텍스처 크기까지 커지지 않도록 합니다.
+        ui.egui_winit
+            .set_max_texture_side(ui.painter.max_texture_side().min(4096));
         workspace::style(&ui.egui_ctx);
         ui.egui_ctx.set_request_repaint_callback(move |r| {
             if let Some(at) = Instant::now().checked_add(r.delay) {
@@ -141,10 +144,10 @@ impl App {
         if size.width == 0 || size.height == 0 {
             return Ok(false);
         }
-        if self.workspace.receive(&d.ui.egui_ctx) && self.benchmark.is_none() {
-            d.window.set_minimized(false);
-            d.window.focus_window();
-        }
+        // 키 입력은 직전 PTY 출력이 바꾼 커서 모드와 붙여넣기 설정을 사용합니다.
+        let mut focus = (self.benchmark.is_some()
+            || !d.ui.egui_winit.egui_input().events.is_empty())
+            && self.workspace.receive(&d.ui.egui_ctx);
         if let Some(bench) = &mut self.benchmark {
             anyhow::ensure!(
                 d.window.is_visible() != Some(true),
@@ -154,8 +157,16 @@ impl App {
         }
         self.workspace
             .route_input(&d.ui.egui_ctx, d.ui.egui_winit.egui_input_mut());
-        d.ui.run(&d.window, |ctx| self.workspace.draw(ctx));
+        // egui가 프레임의 갱신 예약을 초기화한 뒤 수신해야 새 PTY 출력의 깨우기가 유실되지 않습니다.
+        d.ui.run(&d.window, |ctx| {
+            focus |= self.workspace.receive(ctx);
+            self.workspace.draw(ctx)
+        });
         if self.benchmark.is_none() {
+            if focus {
+                d.window.set_minimized(false);
+                d.window.focus_window();
+            }
             if self.workspace.drag_title {
                 let _ = d.window.drag_window();
             }

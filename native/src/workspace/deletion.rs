@@ -78,10 +78,9 @@ impl Workspace {
                 state.bridge = None;
                 state.terminals.clear(); // Drop waits for each PTY child and releases its buffers.
                 state.startup = None;
-                state.reopen = false;
+                state.restore = None;
                 state.live = None;
                 state.pending = None;
-                state.verify = None;
                 state.preparing = None;
                 if connected {
                     git::remove(&state.tree)?;

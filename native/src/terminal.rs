@@ -345,11 +345,13 @@ impl Terminal {
                         if tx.send(buf[..n].to_vec()).is_err() {
                             return;
                         }
-                        if visible.load(Ordering::Relaxed) {
-                            ctx.request_repaint();
+                        // 즉시 요청은 egui가 두 번 그립니다. PTY 출력은 한 프레임에 모읍니다.
+                        let ms = if visible.load(Ordering::Relaxed) {
+                            16
                         } else {
-                            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                        }
+                            100
+                        };
+                        ctx.request_repaint_after(std::time::Duration::from_millis(ms));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
@@ -665,6 +667,8 @@ impl Terminal {
         painter.rect_filled(area, 0, ui.visuals().extreme_bg_color);
         let dark = ui.visuals().dark_mode;
         let font = egui::FontId::monospace(13.);
+        // 같은 프레임의 반복 문자는 레이아웃을 공유하고 각 셀의 색상만 적용합니다.
+        let mut glyphs = std::collections::HashMap::new();
         let position = |r: u16, c: u16| area.min + vec2(c as f32 * cell.x, r as f32 * cell.y);
         for r in 0..rows {
             for c in 0..cols {
@@ -699,13 +703,16 @@ impl Terminal {
                     } else {
                         fg
                     };
-                    painter.text(
-                        rect.left_center(),
-                        egui::Align2::LEFT_CENTER,
-                        ch.contents(),
-                        font.clone(),
-                        tint,
-                    );
+                    let glyph = glyphs.entry(ch.contents()).or_insert_with(|| {
+                        painter.layout_no_wrap(
+                            ch.contents().to_owned(),
+                            font.clone(),
+                            C::PLACEHOLDER,
+                        )
+                    });
+                    let pos =
+                        egui::Align2::LEFT_CENTER.anchor_size(rect.left_center(), glyph.size());
+                    painter.galley(pos.min, glyph.clone(), tint);
                 }
             }
             if let Some(((a, b), (y, x))) = selected
