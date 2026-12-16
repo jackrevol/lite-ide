@@ -56,8 +56,9 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 - macOS 기본 경로는 `~/Library/Application Support/lite-ide`입니다.
 - Windows 기본 경로는 `%APPDATA%\lite-ide`입니다.
 - 독립된 테스트 환경은 `LITE_IDE_DATA_DIR`에 별도 폴더를 지정해 사용합니다.
-- 창을 닫으면 로컬 터미널 연결이 종료됩니다. 재시작 시 저장한 Codex 대화 ID와 작업 경로가 일치하면 다시 연결합니다. 셸 명령이나 첫 요청을 자동으로 재전송하지 않습니다. 이전 초안은 **입력 가져오기**로 복원합니다.
-- 승인·샌드박스 정책은 설치된 Codex의 설정을 따릅니다. 텍스트 미리보기는 1 MiB까지 지원합니다. 네이티브 창의 제목 표시줄과 egui 터미널을 사용하므로 기존 xterm과 일부 조작 방식이 다릅니다.
+- 창을 닫으면 로컬 터미널 연결이 종료됩니다. 재시작 시 저장한 Codex 대화 ID와 작업 경로가 일치하면 다시 연결합니다. 이전 버전에서 저장한 대화 ID를 Codex가 찾지 못하면 해당 Worktree에 메인 대화가 하나만 있을 때 자동 복구합니다. 여러 개라면 **대화 목록**에서 직접 선택해 주세요. 셸 명령이나 첫 요청을 자동으로 재전송하지 않습니다. 이전 초안은 **입력 가져오기**로 복원합니다.
+- **YOLO 모드**로 Codex 대화를 시작하거나 재개합니다. 서브에이전트에 후속 지시를 보낼 때도 같은 권한을 요청합니다. 이 모드에서는 Codex가 별도의 승인이나 샌드박스 없이 명령을 실행할 수 있습니다. 신뢰할 수 있는 작업에서만 사용해 주세요. Codex 전역 설정은 변경하지 않습니다.
+- 텍스트 미리보기는 1 MiB까지 지원합니다. 네이티브 창의 제목 표시줄과 egui 터미널을 사용하므로 기존 xterm과 일부 조작 방식이 다릅니다.
 - **설정 → 일반 → 업데이트 확인 및 설치**로 새 버전을 확인합니다. 설치 파일의 SHA-256을 검사하고 macOS는 앱 ID, 버전과 서명도 검사합니다. 개발 실행에서는 앱을 교체하지 않습니다.
 - [이전 Electron판](docs/electron.md)은 `npm ci` 후 `npm run start:electron`으로 실행할 수 있습니다.
 
@@ -65,8 +66,8 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 
 | 대상 | 빌드 명령 | 설치 파일 |
 | --- | --- | --- |
-| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.19.6-win-x64.exe` |
-| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.19.6-mac-arm64.dmg` |
+| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.19.7-win-x64.exe` |
+| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.19.7-mac-arm64.dmg` |
 
 Windows 빌드는 MSVC와 NSIS를 사용합니다. 설치 폴더는 `%LOCALAPPDATA%\Programs\Lite IDE Native`이며 기존 Electron 설치 폴더를 유지합니다. macOS에서 Windows로 교차 빌드하려면 `mingw-w64`, `makensis`, Rust의 `x86_64-pc-windows-gnu` 대상이 필요합니다.
 

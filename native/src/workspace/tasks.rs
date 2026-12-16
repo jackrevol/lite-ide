@@ -6,6 +6,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(super) enum Launch {
+    New,
+    Resume(String),
+}
+
 #[derive(Clone)]
 pub(super) enum Dialog {
     Create {
@@ -297,14 +302,18 @@ impl Workspace {
     pub(super) fn launch(
         &mut self,
         kind: Kind,
-        resume: bool,
+        action: Launch,
         prompt: &str,
         images: &[PathBuf],
         ctx: &e::Context,
     ) -> Result<()> {
         let s = &mut self.trees[self.index];
+        let resume = match &action {
+            Launch::New => None,
+            Launch::Resume(id) => Some(id.as_str()),
+        };
         if kind == Kind::Codex
-            && !resume
+            && resume.is_none()
             && self.saved.preferences.auto_cli
             && self.monitor.enabled
             && !s.cli_ready
@@ -324,12 +333,6 @@ impl Workspace {
             let connected = self.monitor.enabled
                 && self.monitor.error.is_empty()
                 && !self.monitor.report.root.as_os_str().is_empty();
-            if resume {
-                anyhow::ensure!(
-                    s.validated || self.monitor.report.can_resume(&s.tree.root, &s.task.thread),
-                    "이 작업 폴더에서 대화를 확인할 수 없습니다. 세션을 새로고침해 주세요."
-                );
-            }
             anyhow::ensure!(
                 !s.task.blocked,
                 "먼저 작업 초기화를 마치거나 건너뛰어 주세요."
@@ -352,14 +355,13 @@ impl Workspace {
         };
         self.start(kind, cmd, ctx)?;
         if kind == Kind::Codex {
-            self.trees[self.index].validated = false;
             self.trees[self.index].verify = None;
             self.trees[self.index].resume_error = None;
             self.trees[self.index].live = bridge.as_ref().map(|_| Status::Connecting);
             self.trees[self.index].bridge = bridge;
             self.trees[self.index].reopen = false;
         }
-        if kind == Kind::Codex && !resume {
+        if kind == Kind::Codex && resume.is_none() {
             if !prompt.is_empty() {
                 self.trees[self.index].task.draft.clear();
             }

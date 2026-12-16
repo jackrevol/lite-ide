@@ -68,6 +68,7 @@ fn binds_thread(request: &Value) -> bool {
 }
 
 fn inject(mut request: Value, config: &Value) -> Message {
+    request["params"] = yolo_thread(request["params"].take());
     let target = &mut request["params"]["config"];
     if !target.is_object() {
         *target = json!({})
@@ -556,10 +557,12 @@ mod tests {
     }
 
     #[test]
-    fn attaches_only_to_thread_configuration() {
+    fn yolo_and_attachments_apply_when_opening_main_threads() {
         let cfg = json!({"mcp_servers.local":{"enabled":true}});
         for name in ["thread/start", "thread/resume", "turn/start"] {
-            let request = json!({"method":name,"params":{"config":{"preserve":true}}});
+            let request = json!({"method":name,"params":{
+                "config":{"preserve":true},"permissions":"profile","approvalPolicy":"on-request"
+            }});
             let response = if binds_thread(&request) {
                 inject(request, &cfg)
             } else {
@@ -567,6 +570,14 @@ mod tests {
             };
             let obj: Value = serde_json::from_str(response.to_text().unwrap()).unwrap();
             assert_eq!(obj["params"]["config"]["preserve"], true);
+            if name != "turn/start" {
+                assert_eq!(obj["params"]["approvalPolicy"], "never");
+                assert_eq!(obj["params"]["sandbox"], "danger-full-access");
+                assert!(obj["params"].get("permissions").is_none());
+            } else {
+                assert_eq!(obj["params"]["permissions"], "profile");
+                assert_eq!(obj["params"]["approvalPolicy"], "on-request");
+            }
             assert_eq!(
                 obj["params"]["config"]["mcp_servers.local"].is_object(),
                 name != "turn/start"

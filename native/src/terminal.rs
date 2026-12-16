@@ -61,19 +61,21 @@ impl Kind {
 pub fn launch_codex(
     root: &Path,
     task: &crate::storage::Task,
-    resume: bool,
+    resume: Option<&str>,
     remote: bool,
     prompt: &str,
     images: &[std::path::PathBuf],
 ) -> Result<CommandBuilder> {
     let mut cmd = Kind::Codex.command();
-    if resume {
+    if let Some(id) = resume {
         anyhow::ensure!(
-            crate::storage::valid_id(&task.thread),
+            crate::storage::valid_id(id),
             "Codex 대화 ID를 확인해 주세요."
         );
         cmd.get_argv_mut()
-            .splice(1..1, ["resume".into(), task.thread.clone().into()]);
+            .splice(1..1, ["resume".into(), id.into()]);
+    } else {
+        cmd.arg("--dangerously-bypass-approvals-and-sandbox");
     }
     if remote {
         cmd.args(["--remote", "unix://"])
@@ -95,7 +97,7 @@ pub fn launch_codex(
         "--config",
         r#"tui.notification_condition="always""#,
     ]);
-    if !resume {
+    if resume.is_none() {
         let agent = &task.agent;
         if agent.style == "delegated" {
             let mut fields = vec![
@@ -845,10 +847,21 @@ mod tests {
             thread: "aaaaaaab-1111-2222-3333-444444444444".into(),
             ..Default::default()
         };
-        let cmd = launch_codex(&std::env::temp_dir(), &task, true, true, "DO_NOT_SEND", &[])?;
+        let cmd = launch_codex(
+            &std::env::temp_dir(),
+            &task,
+            Some(&task.thread),
+            true,
+            "DO_NOT_SEND",
+            &[],
+        )?;
         assert_eq!(cmd.get_argv()[1], "resume");
         assert_eq!(cmd.get_argv()[2], task.thread.as_str());
         assert!(!cmd.get_argv().iter().any(|arg| arg == "DO_NOT_SEND"));
+        let flag = "--dangerously-bypass-approvals-and-sandbox";
+        assert!(!cmd.get_argv().iter().any(|arg| arg == flag));
+        let start = launch_codex(&std::env::temp_dir(), &task, None, false, "새 대화", &[])?;
+        assert!(start.get_argv().iter().any(|arg| arg == flag));
         Ok(())
     }
     #[test]

@@ -291,40 +291,42 @@ impl Workspace {
                 s.cli_ready = true;
                 s.preparing = None;
             }
-            if s.reopen
-                && !self.monitor.report.can_resume(&s.tree.root, &s.task.thread)
-                && !s.validated
-            {
-                if let Some(job) = &s.verify {
-                    let Some(result) = job.poll() else { continue };
-                    s.verify = None;
-                    match result {
-                        Ok(true) => s.validated = true,
-                        error => {
-                            s.resume_error = Some(match error {
-                                Err(e) => format!("기존 대화 확인 실패 · {e}"),
-                                _ => "이 작업 폴더의 기존 Codex 대화를 찾지 못했습니다.".into(),
-                            });
-                            s.reopen = false;
-                            self.dirty = true;
-                            continue;
-                        }
-                    }
-                } else {
-                    let path = s.tree.root.clone();
-                    let id = s.task.thread.clone();
-                    s.verify = Some(Job::run(ctx, move || crate::codex::verify_thread(path, id)));
+            let action = if !s.reopen {
+                if s.pending.is_none() {
                     continue;
                 }
-            }
-            let reopen = s.reopen;
-            if !reopen && s.pending.is_none() {
+                Launch::New
+            } else if self.monitor.report.can_resume(&s.tree.root, &s.task.thread) {
+                Launch::Resume(s.task.thread.clone())
+            } else if let Some(job) = &s.verify {
+                let Some(result) = job.poll() else { continue };
+                s.verify = None;
+                match result {
+                    Ok(Some(id)) => Launch::Resume(id),
+                    error => {
+                        s.resume_error = Some(match error {
+                            Err(e) => format!("기존 대화 확인 실패 · {e}"),
+                            _ => "저장된 ID로 메인 대화를 확인할 수 없습니다.".into(),
+                        });
+                        s.reopen = false;
+                        self.dirty = true;
+                        continue;
+                    }
+                }
+            } else {
+                let path = s.tree.root.clone();
+                let id = s.task.thread.clone();
+                let worktree = path != s.tree.project;
+                s.verify = Some(Job::run(ctx, move || {
+                    crate::codex::verify_thread(path, id, worktree)
+                }));
                 continue;
-            }
+            };
+            let reopen = s.reopen;
             let (text, images) = s.pending.take().unwrap_or_default();
             s.reopen = false;
             self.index = i;
-            if let Err(e) = self.launch(Kind::Codex, reopen, &text, &images, ctx) {
+            if let Err(e) = self.launch(Kind::Codex, action, &text, &images, ctx) {
                 if reopen {
                     self.trees[i].resume_error = Some(e.to_string());
                 } else {

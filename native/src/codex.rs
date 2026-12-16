@@ -179,42 +179,42 @@ impl Report {
 }
 
 fn sessions(data: &Value, root: &Path) -> Vec<Session> {
-    let mut list = vec![];
-    for entry in data["data"].as_array().into_iter().flatten() {
-        if entry["ephemeral"] == true || entry["attachedToThreadId"].is_string() {
-            continue;
-        }
-        let Some(id) = entry["id"].as_str().filter(|s| valid_id(s)) else {
-            continue;
-        };
-        let Some(path) = entry["cwd"].as_str() else {
-            continue;
-        };
-        if Path::new(path).canonicalize().as_deref().ok() != Some(root) {
-            continue;
-        }
-        let child = entry["parentThreadId"].is_string() || entry["source"]["subAgent"].is_object();
-        let status = Status::thread(entry);
-        let title = ["name", "agentNickname", "preview"]
-            .iter()
-            .filter_map(|key| entry[key].as_str())
-            .find(|s| !s.trim().is_empty())
-            .unwrap_or(id);
-        list.push(Session {
-            id: id.into(),
-            title: title
-                .lines()
-                .next()
-                .unwrap_or(id)
-                .chars()
-                .take(96)
-                .collect(),
-            child,
-            updated: entry["updatedAt"].as_i64().unwrap_or_default(),
-            status,
-        });
+    data["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| session(entry, root))
+        .collect()
+}
+
+fn session(entry: &Value, root: &Path) -> Option<Session> {
+    if entry["ephemeral"] == true || entry["attachedToThreadId"].is_string() {
+        return None;
     }
-    list
+    let id = entry["id"].as_str().filter(|s| valid_id(s))?;
+    if Path::new(entry["cwd"].as_str()?).canonicalize().ok()? != root {
+        return None;
+    }
+    let child = entry["parentThreadId"].is_string() || entry["source"]["subAgent"].is_object();
+    let status = Status::thread(entry);
+    let title = ["name", "agentNickname", "preview"]
+        .iter()
+        .filter_map(|key| entry[key].as_str())
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or(id);
+    Some(Session {
+        id: id.into(),
+        title: title
+            .lines()
+            .next()
+            .unwrap_or(id)
+            .chars()
+            .take(96)
+            .collect(),
+        child,
+        updated: entry["updatedAt"].as_i64().unwrap_or_default(),
+        status,
+    })
 }
 
 fn inspect(root: PathBuf, full: bool, connect: bool) -> Result<Report> {
@@ -445,6 +445,65 @@ mod tests {
     }
 
     #[test]
+    fn missing_thread_recovers_only_a_unique_worktree_main() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let saved = "00000000-aaaa-bbbb-cccc-123456789abc";
+        let main = "00000000-aaaa-bbbb-cccc-123456789abd";
+        let other = "00000000-aaaa-bbbb-cccc-123456789abe";
+        let resolve = |worktree, page: Value| {
+            resolve_thread(&root, saved, worktree, |method, params| match method {
+                "thread/read" => {
+                    assert_eq!(params["threadId"], saved);
+                    bail!("thread not loaded: {saved}")
+                }
+                "thread/list" => {
+                    assert_eq!(params["cwd"], crate::git::cli_path(&root)?);
+                    Ok(page.clone())
+                }
+                _ => panic!("unexpected {method}"),
+            })
+        };
+        let mut page = json!({"data":[
+            {"id":main,"cwd":root},
+            {"id":other,"cwd":root.parent()},
+            {"id":other,"cwd":root,"ephemeral":true},
+            {"id":other,"cwd":root,"attachedToThreadId":main},
+            {"id":other,"cwd":root,"source":{"subAgent":{}}}
+        ]});
+        assert_eq!(resolve(true, page.clone())?.as_deref(), Some(main));
+        assert_eq!(resolve(false, page.clone())?, None);
+        assert_eq!(resolve(true, json!({"data":[]}))?, None);
+        page["nextCursor"] = json!("more");
+        assert_eq!(resolve(true, page.clone())?, None);
+        page["nextCursor"] = Value::Null;
+        page["data"][1] = json!({"id":other,"cwd":root});
+        assert_eq!(resolve(true, page.clone())?, None);
+        page["data"][1]["id"] = json!(saved);
+        assert_eq!(resolve(false, page)?.as_deref(), Some(saved));
+        Ok(())
+    }
+
+    #[test]
+    fn thread_mismatch_and_transport_errors_never_replace_the_saved_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let saved = "00000000-aaaa-bbbb-cccc-123456789abc";
+        let result = resolve_thread(&root, saved, true, |method, _| {
+            assert_eq!(method, "thread/read");
+            Ok(json!({"thread":{"id":saved,"cwd":root.parent()}}))
+        })?;
+        assert_eq!(result, None);
+        let error = resolve_thread(&root, saved, true, |method, _| {
+            assert_eq!(method, "thread/read");
+            bail!("연결 실패")
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "연결 실패");
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "실제 Codex 계정의 읽기 전용 조회"]
     fn live_monitor() -> Result<()> {
         let root = std::env::current_dir()?.parent().unwrap().canonicalize()?;
@@ -474,6 +533,16 @@ pub enum Action {
     Send(String),
     Interrupt(String),
 }
+
+// 원격 재개 시 CLI는 권한 플래그를 거부하므로 대화를 여는 요청에 지정합니다.
+fn yolo_thread(mut params: Value) -> Value {
+    // 이름 있는 권한 프로필과 sandbox는 동시에 지정할 수 없습니다.
+    params.as_object_mut().unwrap().remove("permissions");
+    params["approvalPolicy"] = json!("never");
+    params["sandbox"] = json!("danger-full-access");
+    params
+}
+
 pub fn transcript(root: PathBuf, id: String, action: Action) -> Result<Transcript> {
     anyhow::ensure!(valid_id(&id), "대화 ID 오류");
     request(move |client| {
@@ -508,9 +577,17 @@ pub fn transcript(root: PathBuf, id: String, action: Action) -> Result<Transcrip
                     anyhow::ensure!(!text.trim().is_empty(), "메시지를 입력해 주세요.");
                     client.call(
                         "thread/resume",
-                        json!({"threadId":id,"cwd":crate::git::cli_path(&root)?}),
+                        yolo_thread(json!({"threadId":id,"cwd":crate::git::cli_path(&root)?})),
                     )?;
-                    client.call("turn/start",json!({"threadId":id,"input":[{"type":"text","text":text,"text_elements":[]}]}))?;
+                    client.call(
+                        "turn/start",
+                        json!({
+                            "threadId":id,
+                            "approvalPolicy":"never",
+                            "sandboxPolicy":{"type":"dangerFullAccess"},
+                            "input":[{"type":"text","text":text,"text_elements":[]}]
+                        }),
+                    )?;
                 }
                 Action::Read => {}
             }
@@ -584,22 +661,52 @@ fn session_transcript_and_active_turn() {
         ["사용자\n작업", "명령 · git status\nok", "Codex\n결과"]
     );
 }
-pub fn verify_thread(root: PathBuf, id: String) -> Result<bool> {
+
+pub fn verify_thread(root: PathBuf, id: String, worktree: bool) -> Result<Option<String>> {
     if !valid_id(&id) {
-        return Ok(false);
+        return Ok(None);
     }
     request(move |client| {
-        let result = client.call("thread/read", json!({"threadId":id,"includeTurns":false}))?;
-        let thread = &result["thread"];
-        Ok(thread["id"] == id
-            && thread["ephemeral"] != true
-            && !thread["attachedToThreadId"].is_string()
-            && thread["cwd"]
-                .as_str()
-                .and_then(|p| Path::new(p).canonicalize().ok())
-                .as_ref()
-                == Some(&root)
-            && !thread["parentThreadId"].is_string()
-            && !thread["source"]["subAgent"].is_object())
+        resolve_thread(&root, &id, worktree, |method, params| {
+            client.call(method, params)
+        })
     })
+}
+
+fn resolve_thread(
+    root: &Path,
+    id: &str,
+    worktree: bool,
+    mut call: impl FnMut(&str, Value) -> Result<Value>,
+) -> Result<Option<String>> {
+    match call("thread/read", json!({"threadId":id,"includeTurns":false})) {
+        Ok(result) => {
+            return Ok(session(&result["thread"], root)
+                .filter(|s| !s.child && s.id == id)
+                .map(|s| s.id));
+        }
+        Err(err) => {
+            let message = err.to_string();
+            if message != format!("thread not loaded: {id}")
+                && !message.ends_with(&format!("no rollout found for thread id {id}"))
+            {
+                return Err(err);
+            }
+        }
+    }
+    // 이전 버전에서 임시 대화 ID를 저장한 경우, 전용 Worktree의 유일한
+    // 메인 대화만 복구합니다. 다른 프로젝트나 불완전한 목록에서 추측하지 않습니다.
+    let data = call(
+        "thread/list",
+        json!({"cwd":crate::git::cli_path(root)?,"limit":100}),
+    )?;
+    let mut main = sessions(&data, root);
+    main.retain(|s| !s.child);
+    if main.iter().any(|s| s.id == id) {
+        return Ok(Some(id.into()));
+    }
+    if worktree && data["nextCursor"].is_null() && main.len() == 1 {
+        return Ok(main.pop().map(|s| s.id));
+    }
+    Ok(None)
 }

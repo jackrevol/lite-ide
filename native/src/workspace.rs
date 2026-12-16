@@ -28,7 +28,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use tasks::Dialog;
+use tasks::{Dialog, Launch};
 
 const BASE: C = C::from_rgb(24, 24, 27);
 const PANEL: C = C::from_rgb(20, 20, 22);
@@ -156,8 +156,7 @@ struct TreeState {
     startup: Option<jobs::Startup>,
     preparing: Option<jobs::Job<()>>,
     cli_ready: bool,
-    validated: bool,
-    verify: Option<jobs::Job<bool>>,
+    verify: Option<jobs::Job<Option<String>>>,
     pending: Option<(String, Vec<PathBuf>)>,
     panel: tools::Panel,
     reopen: bool,
@@ -421,7 +420,6 @@ impl Workspace {
                 startup: None,
                 preparing: None,
                 cli_ready: false,
-                validated: false,
                 verify: None,
                 pending: None,
                 panel: Default::default(),
@@ -464,7 +462,7 @@ impl Workspace {
             && self.directory.is_some()
         {
             if s.task.shell {
-                self.launch(Kind::Shell, false, "", &[], ctx)?;
+                self.launch(Kind::Shell, Launch::New, "", &[], ctx)?;
             } else if !s.task.thread.is_empty() {
                 s.resume_error = None;
                 s.reopen = true;
@@ -935,13 +933,12 @@ impl Workspace {
                                 {
                                     state.resume_error = None;
                                     state.reopen = true;
-                                    state.validated = false;
                                     state.verify = None;
                                     self.monitor.refresh();
                                     ui.ctx().request_repaint();
                                 }
                                 if ui.button("새 대화 시작").clicked() {
-                                    launch = Some(false);
+                                    launch = Some(Launch::New);
                                 }
                                 let current = self.monitor.report.root == state.tree.root;
                                 if self.monitor.enabled {
@@ -969,8 +966,9 @@ impl Workspace {
                                                             .on_hover_text(&session.title)
                                                             .clicked()
                                                         {
-                                                            state.task.thread = session.id.clone();
-                                                            launch = Some(true);
+                                                            launch = Some(Launch::Resume(
+                                                                session.id.clone(),
+                                                            ));
                                                             ui.close();
                                                         }
                                                     }
@@ -986,7 +984,7 @@ impl Workspace {
                             });
                         });
                 } else if ui.button("셸 시작").clicked() {
-                    launch = Some(false)
+                    launch = Some(Launch::New)
                 }
                 if let Some(term) = state.terminals.get_mut(&kind) {
                     if term.closed && kind == Kind::Shell {
@@ -1001,9 +999,9 @@ impl Workspace {
                         }
                     });
                 }
-                if let Some(resume) = launch {
+                if let Some(action) = launch {
                     self.error = self
-                        .launch(kind, resume, "", &[], ui.ctx())
+                        .launch(kind, action, "", &[], ui.ctx())
                         .err()
                         .map(|e| e.to_string());
                     ui.ctx().request_repaint();
