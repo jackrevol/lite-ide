@@ -124,39 +124,6 @@ impl Workspace {
                 ui.label(muted(format!("작업 {}개 삭제 중", self.deletions.len())));
             });
         }
-        let missing = self
-            .saved
-            .tasks
-            .iter()
-            .filter(|(path, _)| {
-                !self.deletions.contains_key(*path)
-                    && !self.saved.projects.contains(path)
-                    && !self.trees.iter().any(|t| &t.tree.root == *path)
-            })
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            e::Popup::menu(&ui.button(muted(format!("연결되지 않은 작업 {}개", missing.len()))))
-                .show(|ui| {
-                    ui.set_max_width(380.);
-                    e::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
-                        for (path, task) in missing {
-                            let name = if task.name.is_empty() {
-                                file_name(path)
-                            } else {
-                                task.name.clone()
-                            };
-                            if ui
-                                .add(e::Button::new(format!("{name} · 로컬 기록 정리")).truncate())
-                                .on_hover_text(path.display().to_string())
-                                .clicked()
-                            {
-                                self.dialog = Some(Dialog::Forget(path.clone()));
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-        }
         if self.trees.is_empty() {
             ui.add_space(16.);
             ui.vertical_centered(|ui| {

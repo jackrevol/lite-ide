@@ -396,6 +396,40 @@ impl Workspace {
             ctx.request_repaint();
         }
     }
+    fn inactive_task_settings(&mut self, ui: &mut Ui) {
+        let mut records = self.inactive_tasks().peekable();
+        if records.peek().is_none() {
+            return;
+        }
+        ui.separator();
+        let mut forget = None;
+        ui.collapsing("이전 작업 기록", |ui| {
+            ui.label(muted(
+                "현재 Worktree 목록에 없는 작업입니다. 폴더를 옮기거나 삭제한 경우, 또는 프로젝트를 열지 못한 경우에 기록이 남을 수 있습니다.",
+            ));
+            for (path, task) in records {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("기록 정리…").clicked() {
+                        forget = Some(path.clone());
+                    }
+                    if !task.draft.is_empty() {
+                        ui.label(muted("초안 있음"));
+                    }
+                    let name = if task.name.is_empty() {
+                        file_name(path)
+                    } else {
+                        task.name.clone()
+                    };
+                    ui.add(e::Label::new(&name).truncate()).on_hover_text(name);
+                });
+                ui.label(muted(path.display().to_string()));
+            }
+        });
+        if let Some(path) = forget {
+            self.dialog = Some(Dialog::Forget(path));
+        }
+    }
     fn settings_content(&mut self, ui: &mut Ui, tab: usize, save: &mut bool) {
         let ctx = &ui.ctx().clone();
         ui.set_width(ui.available_width());
@@ -496,6 +530,7 @@ impl Workspace {
                         self.update_button(ui)
                     });
                 });
+                self.inactive_task_settings(ui);
             }
             1 => {
                 ui.label(Text::new("Codex 브라우저").strong());
@@ -1090,5 +1125,64 @@ impl Workspace {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_worktrees_stay_in_settings_and_keep_their_drafts() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut ws = Workspace::new(None);
+        ws.directory = Some(tmp.path().into());
+        let project = tmp.path().join("offline-project");
+        ws.saved.projects.push(project.clone());
+        ws.saved.tasks.insert(project, Task::default());
+        for i in 0..5 {
+            ws.saved.tasks.insert(
+                tmp.path().join(format!("missing-{i}")),
+                Task {
+                    draft: format!("초안 {i}"),
+                    ..Task::default()
+                },
+            );
+        }
+        assert_eq!(ws.inactive_tasks().count(), 5);
+        let original = ws.saved.tasks.clone();
+        let ctx = e::Context::default();
+        ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        let render = |ws: &mut Workspace, settings: bool| {
+            let frame = ctx.run(Default::default(), |ctx| {
+                e::CentralPanel::default().show(ctx, |ui| {
+                    if settings {
+                        ws.settings_content(ui, 0, &mut false);
+                    } else {
+                        ws.sidebar(ui);
+                    }
+                });
+            });
+            frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    e::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let sidebar = render(&mut ws, false);
+        assert!(!sidebar.contains("연결되지 않은 작업"));
+        assert!(!sidebar.contains("이전 작업 기록"));
+        let settings = render(&mut ws, true);
+        assert!(settings.contains("이전 작업 기록"));
+        assert!(settings.contains("missing-4"));
+        assert!(settings.contains("초안 있음"));
+        assert!(!settings.contains("offline-project"));
+        ws.persist();
+        assert_eq!(State::load(tmp.path())?.tasks, original);
+        Ok(())
     }
 }

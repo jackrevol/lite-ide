@@ -371,28 +371,23 @@ impl Workspace {
         self.dirty = true;
         Ok(())
     }
+    pub(super) fn inactive_tasks(&self) -> impl Iterator<Item = (&PathBuf, &Task)> {
+        self.saved.tasks.iter().filter(|(path, _)| {
+            !self.deletions.contains_key(*path)
+                && !self.saved.projects.contains(path)
+                && !self.trees.iter().any(|t| &t.tree.root == *path)
+        })
+    }
     fn apply(&mut self, action: Dialog, ctx: &e::Context) -> Result<()> {
         if let Dialog::Forget(path) = &action {
             anyhow::ensure!(
-                !self.saved.projects.contains(path) && self.saved.tasks.contains_key(path),
-                "작업 기록이 변경되었습니다."
+                self.inactive_tasks().any(|(root, _)| root == path),
+                "작업 목록이 변경되었습니다. 기록을 다시 확인해 주세요."
             );
-            if let Some(i) = self.trees.iter().position(|t| &t.tree.root == path) {
-                let t = &self.trees[i];
-                anyhow::ensure!(
-                    t.tree.root != t.tree.project && !git::registered(&t.tree)?,
-                    "Worktree가 다시 연결되었습니다. 삭제 내용을 다시 확인해 주세요."
-                );
-                self.trees.remove(i);
-                if self.index >= i {
-                    self.index = self.index.saturating_sub(1);
-                }
-            } else {
-                anyhow::ensure!(
-                    !path.join(".git").try_exists()?,
-                    "Git 연결이 복구되었습니다. 프로젝트를 다시 열어 주세요."
-                );
-            }
+            anyhow::ensure!(
+                !path.join(".git").try_exists()?,
+                "Git 연결이 확인되었습니다. 프로젝트를 다시 열어 주세요."
+            );
             self.saved.tasks.remove(path);
             if self.saved.selected == *path {
                 self.saved.selected.clear();
@@ -538,10 +533,10 @@ impl Workspace {
                             ui.label("이 터미널의 프로세스와 작성 중인 입력이 종료됩니다.");
                             "종료"
                         }
-                        Dialog::Forget(path)=>{
+                        Dialog::Forget(path) => {
                             ui.heading("로컬 기록 정리");
                             ui.label(path.display().to_string());
-                            ui.label("Git 연결이 끊어진 작업입니다. 이 작업의 터미널을 종료하고 앱의 로컬 기록과 초안만 정리합니다. 폴더, 브랜치와 Codex 원본 세션은 보존됩니다.");
+                            ui.label("이 작업의 설정과 초안을 포함한 로컬 기록을 삭제합니다. 폴더, Git 브랜치와 Codex 원본 대화는 그대로 유지됩니다.");
                             "로컬 기록 정리"
                         }
                         Dialog::Create {
@@ -889,6 +884,8 @@ fn native_panels_and_task_lifecycle() -> Result<()> {
     assert!(ws.dialog.is_none());
     assert_eq!(ws.index, 0);
     assert!(ws.deletions.contains_key(&linked));
+    assert!(!ws.inactive_tasks().any(|(path, _)| path == &linked));
+    assert!(ws.apply(Dialog::Forget(linked.clone()), &ctx).is_err());
     ws.finish_deletions();
     assert!(ws.error.is_some());
     assert_eq!(ws.index, 0);

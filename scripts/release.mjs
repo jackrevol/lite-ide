@@ -33,10 +33,10 @@ if (command === 'metadata') {
   const names = await prepareInstallers(directory, version)
   const notes = `main 커밋 ${sha}에서 자동 빌드했습니다.
 
-## Codex CLI 자동 업데이트
+## 이전 작업 기록 정리
 
-- macOS에서 Finder로 앱을 열었을 때 Codex 업데이트가 Homebrew나 Node.js를 찾지 못하던 문제를 수정했습니다.
-- Homebrew로 설치한 Codex는 Homebrew에 새 버전이 배포된 뒤에만 업데이트합니다. 설치에 실패하면 종료 상태와 오류 메시지를 표시합니다.
+- 작업 목록에서 ‘연결되지 않은 작업’ 표시를 없앴습니다. 기존 기록과 초안은 그대로 보존합니다.
+- **설정 → 일반 → 이전 작업 기록**에서 현재 Worktree 목록에 없는 작업의 경로와 초안 유무를 확인하고 개별 기록을 정리할 수 있습니다. 폴더, Git 브랜치와 Codex 원본 대화는 유지됩니다.
 
 ## 실행 권한 안내
 

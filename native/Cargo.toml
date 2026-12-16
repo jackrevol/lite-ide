@@ -1,6 +1,6 @@
 [package]
 name = "lite-ide-native"
-version = "0.19.8"
+version = "0.19.9"
 edition = "2024"
 publish = false
 
