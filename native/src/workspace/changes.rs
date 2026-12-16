@@ -324,20 +324,21 @@ impl Workspace {
             .frame(Frame::new().inner_margin(e::Margin::symmetric(10, 4)))
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let ok = self.monitor.report.quota.checked.is_some()
-                        && self.monitor.error.is_empty();
+                    let account = self.monitor.account_status();
                     let (r, _) = ui.allocate_exact_size(vec2(9., 10.), e::Sense::hover());
-                    ui.painter()
-                        .circle_filled(r.center(), 2.8, if ok { MINT } else { MUTED });
-                    ui.label(muted(if ok {
-                        "Codex 계정 연결됨"
-                    } else if self.monitor.report.quota.checked.is_none()
-                        && self.monitor.error.is_empty()
-                        && self.monitor.report.error.is_empty()
-                    {
-                        "Codex 연결 중"
-                    } else {
-                        "Codex 연결 확인 필요"
+                    ui.painter().circle_filled(
+                        r.center(),
+                        2.8,
+                        if account == Status::Connected {
+                            MINT
+                        } else {
+                            MUTED
+                        },
+                    );
+                    ui.label(muted(match account {
+                        Status::Connected => "Codex 계정 연결됨",
+                        Status::Connecting => "Codex 계정 연결 중",
+                        _ => "Codex 계정 확인 필요",
                     }));
                     ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
                         refresh = icon(ui, Icon::Refresh, "Codex 다시 연결").clicked();
@@ -345,7 +346,7 @@ impl Workspace {
                 });
             });
         if refresh {
-            self.monitor.refresh();
+            self.monitor.reconnect();
             ui.ctx().request_repaint();
         }
         let count = self.trees.get(self.index).and_then(|state| {

@@ -119,7 +119,11 @@ function typed(chunk) {
   }
   const text = chunk.replace(/\x1b\[[0-9;?]*[A-Za-z~]/g, '')
   for (const char of text) {
-    if (char === '\r' || char === '\n') {
+    if (char === '\x12') {
+      process.stdout.write('\r\nRETRY\r\n')
+      prompt()
+      process.stdout.write(input)
+    } else if (char === '\r' || char === '\n') {
       process.stdout.write('\r\n')
       const command = input
       input = ''

@@ -287,10 +287,17 @@ impl Workspace {
                                     MUTED
                                 },
                             );
+                            let detail = if matches!(status, Status::Connecting | Status::Connected | Status::Disconnected)
+                                && s.bridge.is_some()
+                            {
+                                format!("{} · {}", status.label(), s.tree.branch)
+                            } else {
+                                s.tree.branch.clone()
+                            };
                             chrome::text(
                                 ui,
                                 area.translate(vec2(0., 8.)),
-                                &s.tree.branch,
+                                &detail,
                                 11.,
                                 if active {
                                     ui.visuals().text_color()

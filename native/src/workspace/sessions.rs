@@ -303,11 +303,13 @@ impl TreeState {
                             Target::Session(s.id.clone(), s.child),
                             format!("{} · {}", if s.child { "서브" } else { "세션" }, s.title),
                             if s.child { Icon::Bot } else { Icon::Code },
-                            Some(if !s.child && s.id == self.task.thread {
-                                self.live.unwrap_or(s.status)
-                            } else {
-                                s.status
-                            }),
+                            Some(
+                                if !s.child && s.id == self.task.thread && self.bridge.is_some() {
+                                    main_status
+                                } else {
+                                    s.status
+                                },
+                            ),
                             s.child && s.status.finished(),
                         ));
                     }

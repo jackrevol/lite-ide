@@ -498,6 +498,10 @@ pub(super) fn actions(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
 pub(super) fn indicator(ui: &Ui, center: Pos2, status: Status) {
     let p = ui.painter();
     match status {
+        Status::Connecting => draw(ui, center, Icon::Refresh, ACCENT),
+        Status::Connected => {
+            p.circle_filled(center, 3.5, MINT);
+        }
         Status::Running => draw(ui, center, Icon::Activity, C::from_rgb(108, 177, 123)),
         Status::Waiting => {
             let color = C::from_rgb(229, 189, 70);

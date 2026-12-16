@@ -355,8 +355,8 @@ impl Workspace {
             self.trees[self.index].validated = false;
             self.trees[self.index].verify = None;
             self.trees[self.index].resume_error = None;
+            self.trees[self.index].live = bridge.as_ref().map(|_| Status::Connecting);
             self.trees[self.index].bridge = bridge;
-            self.trees[self.index].live = None;
             self.trees[self.index].reopen = false;
         }
         if kind == Kind::Codex && !resume {
@@ -405,6 +405,7 @@ impl Workspace {
                 state.terminals.remove(&kind);
                 if kind == Kind::Codex {
                     state.bridge = None;
+                    state.live = None;
                     state.reopen = false;
                 }
             }

@@ -56,10 +56,15 @@ pub fn config(manifest: &Path, browser: &str) -> Result<Value> {
     Ok(config)
 }
 fn binds_thread(request: &Value) -> bool {
+    // TUI가 메인 대화 직후 같은 폴더에서 여는 임시 대화는 복원 대상이 아닙니다.
     matches!(
         request["method"].as_str(),
         Some("thread/start" | "thread/resume")
     ) && request["params"].is_object()
+        && request["params"]["ephemeral"] != true
+        && !request["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("temporary-structured-"))
 }
 
 fn inject(mut request: Value, config: &Value) -> Message {
@@ -88,7 +93,12 @@ struct BindResult {
 struct BoundThread {
     id: String,
     cwd: PathBuf,
+    #[serde(default)]
+    ephemeral: bool,
     parent_thread_id: Option<String>,
+    attached_to_thread_id: Option<String>,
+    #[serde(default)]
+    source: Value,
     #[serde(default)]
     status: Value,
     turns: Option<Vec<status::Turn>>,
@@ -105,7 +115,13 @@ fn binding(text: &str, ids: &Mutex<Vec<Value>>, root: &Path) -> Option<Event> {
         queue.remove(index);
     }
     let t = reply.result.thread;
-    if t.parent_thread_id.is_some() || !valid_id(&t.id) || t.cwd.canonicalize().ok()? != root {
+    if t.ephemeral
+        || t.parent_thread_id.is_some()
+        || t.attached_to_thread_id.is_some()
+        || t.source["subAgent"].is_object()
+        || !valid_id(&t.id)
+        || t.cwd.canonicalize().ok()? != root
+    {
         return None;
     }
     let turn = t
@@ -136,6 +152,9 @@ fn forward_reply<W: Write + Read>(socket: &mut WebSocket<W>, msg: Message) -> Re
 }
 
 pub enum Event {
+    Connecting,
+    Connected,
+    Disconnected,
     Bound(String, Status),
     Changed(String, Status),
 }
@@ -159,6 +178,22 @@ impl Bridge {
         root: PathBuf,
         config: Value,
         ctx: egui::Context,
+    ) -> Result<Self> {
+        Self::listen(cmd, ctx, move |client, tx, ctx| {
+            relay(client, &root, &config, tx, ctx)
+        })
+    }
+
+    fn listen(
+        cmd: &mut portable_pty::CommandBuilder,
+        ctx: egui::Context,
+        mut connect: impl FnMut(
+            WebSocket<TcpStream>,
+            &Sender<Result<Event>>,
+            &egui::Context,
+        ) -> Result<()>
+        + Send
+        + 'static,
     ) -> Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let mut random = [0u8; 32];
@@ -187,19 +222,25 @@ impl Bridge {
         listener.set_nonblocking(true)?;
         thread::spawn(move || {
             let result = (|| -> Result<()> {
+                let mut first = true;
                 let started = Instant::now();
                 loop {
                     if stopped.try_recv().is_ok() {
                         return Ok(());
                     }
                     anyhow::ensure!(
-                        started.elapsed() < Duration::from_secs(45),
+                        !first || started.elapsed() < Duration::from_secs(45),
                         "Codex 터미널 연결 시간 초과"
                     );
                     let tcp = match listener.accept() {
                         Ok((tcp, _)) => tcp,
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(20));
+                            if stopped
+                                .recv_timeout(Duration::from_millis(if first { 20 } else { 100 }))
+                                .is_ok()
+                            {
+                                return Ok(());
+                            }
                             continue;
                         }
                         Err(e) => return Err(e.into()),
@@ -222,7 +263,7 @@ impl Bridge {
                             Err(err)
                         }
                     };
-                    let Ok(mut client) = accept_hdr(tcp, check) else {
+                    let Ok(client) = accept_hdr(tcp, check) else {
                         continue;
                     };
                     client.get_ref().set_read_timeout(None)?;
@@ -230,83 +271,21 @@ impl Bridge {
                     if stopped.try_recv().is_ok() {
                         return Ok(());
                     }
-                    let mut proxy = server()
-                        .arg("proxy")
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .spawn()?;
-                    let write = Writer(Arc::new(Mutex::new(proxy.stdin.take().unwrap())));
-                    let duplex = Duplex(proxy.stdout.take().unwrap(), write.clone());
-                    let send_id = tx.clone();
-                    let wake = ctx.clone();
-                    let stream = client.get_ref().try_clone()?;
-                    let Ok((mut daemon, _)) = tungstenite::client("ws://localhost/", duplex) else {
-                        let _ = proxy.kill();
-                        let _ = proxy.wait();
-                        anyhow::bail!("서버 연결 실패")
-                    };
-                    let trust =
-                        trust::WorktreeTrust::registered(&root).map(|t| Arc::new(Mutex::new(t)));
-                    let replies = trust.clone();
-                    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
-                    let ids = requests.clone();
-                    let reader = thread::spawn(move || -> Result<()> {
-                        let mut output = WebSocket::from_raw_socket(stream, Role::Server, None);
-                        let result = (|| -> Result<()> {
-                            loop {
-                                let msg = daemon.read()?;
-                                if msg.is_close() {
-                                    break;
-                                }
-                                if let Message::Text(text) = &msg
-                                    && let Some((id, state)) = Status::notification(text)
-                                {
-                                    let _ = send_id.send(Ok(Event::Changed(id, state)));
-                                    wake.request_repaint();
-                                }
-                                if let Message::Text(text) = &msg
-                                    && let Some(event) = binding(text, &ids, &root)
-                                {
-                                    let _ = send_id.send(Ok(event));
-                                    wake.request_repaint();
-                                }
-                                let adjusted = replies
-                                    .as_ref()
-                                    .and_then(|t| t.lock().unwrap().response(&msg));
-                                forward_reply(&mut output, adjusted.unwrap_or(msg))?;
-                            }
-                            Ok(())
-                        })();
-                        let _ = output.get_ref().shutdown(Shutdown::Both);
-                        result
-                    });
-                    let mut output = WebSocket::from_raw_socket(write, Role::Client, None);
-                    while let Ok(mut msg) = client.read() {
-                        if let Message::Text(text) = &msg
-                            && let Ok(request) = serde_json::from_str::<Value>(text)
-                        {
-                            if let Some(t) = &trust {
-                                t.lock().unwrap().track(&request);
-                            }
-                            if binds_thread(&request) {
-                                if let Some(id) = request.get("id") {
-                                    let mut queue = requests.lock().unwrap();
-                                    if queue.len() >= 32 {
-                                        queue.remove(0);
-                                    }
-                                    queue.push(id.clone());
-                                }
-                                msg = inject(request, &config);
-                            }
-                        }
-                        if msg.is_close() || output.send(msg).is_err() {
-                            break;
-                        }
+                    // 자동 재시도와 Ctrl+R은 같은 주소와 토큰으로 새 연결을 엽니다.
+                    // 최초 접속 제한은 이미 실행 중인 터미널에 적용하지 않습니다.
+                    first = false;
+                    let _ = tx.send(Ok(Event::Connecting));
+                    ctx.request_repaint();
+                    let result = connect(client, &tx, &ctx);
+                    socket.lock().unwrap().take();
+                    if stopped.try_recv().is_ok() {
+                        return Ok(());
                     }
-                    let _ = proxy.kill();
-                    let _ = proxy.wait();
-                    let _ = reader.join();
-                    return Ok(());
+                    let _ = tx.send(Ok(Event::Disconnected));
+                    if let Err(e) = result {
+                        let _ = tx.send(Err(e));
+                    }
+                    ctx.request_repaint();
                 }
             })();
             if let Err(e) = result {
@@ -322,9 +301,184 @@ impl Bridge {
     }
 }
 
+fn relay(
+    mut client: WebSocket<TcpStream>,
+    root: &Path,
+    config: &Value,
+    tx: &Sender<Result<Event>>,
+    ctx: &egui::Context,
+) -> Result<()> {
+    let stream = client.get_ref().try_clone()?;
+    let mut proxy = server()
+        .arg("proxy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let write = Writer(Arc::new(Mutex::new(proxy.stdin.take().unwrap())));
+    let duplex = Duplex(proxy.stdout.take().unwrap(), write.clone());
+
+    let trust = trust::WorktreeTrust::registered(root).map(Mutex::new);
+    let requests = Mutex::new(Vec::<Value>::new());
+    let (ready, connected) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let ready = ready;
+            let mut output = WebSocket::from_raw_socket(stream, Role::Server, None);
+            let result = (|| -> Result<()> {
+                let (mut daemon, _) = tungstenite::client("ws://localhost/", duplex)
+                    .map_err(|_| anyhow::anyhow!("서버 연결 실패"))?;
+                ready.send(())?;
+                loop {
+                    let msg = daemon.read()?;
+                    if msg.is_close() {
+                        break;
+                    }
+                    if let Message::Text(text) = &msg
+                        && let Some((id, state)) = Status::notification(text)
+                    {
+                        let _ = tx.send(Ok(Event::Changed(id, state)));
+                        ctx.request_repaint();
+                    }
+                    if let Message::Text(text) = &msg
+                        && let Some(event) = binding(text, &requests, root)
+                    {
+                        let _ = tx.send(Ok(event));
+                        ctx.request_repaint();
+                    }
+                    let adjusted = trust
+                        .as_ref()
+                        .and_then(|t| t.lock().unwrap().response(&msg));
+                    forward_reply(&mut output, adjusted.unwrap_or(msg))?;
+                }
+                Ok(())
+            })();
+            let _ = output.get_ref().shutdown(Shutdown::Both);
+            result
+        });
+        // 프록시가 핸드셰이크에 응답하지 않아도 다음 재시도를 막지 않습니다.
+        let result = connected.recv_timeout(Duration::from_secs(5));
+        if result.is_ok() {
+            let mut output = WebSocket::from_raw_socket(write, Role::Client, None);
+            while let Ok(mut msg) = client.read() {
+                let mut initialized = false;
+                if let Message::Text(text) = &msg
+                    && let Ok(request) = serde_json::from_str::<Value>(text)
+                {
+                    initialized = request["method"] == "initialized";
+                    if let Some(t) = &trust {
+                        t.lock().unwrap().track(&request);
+                    }
+                    if binds_thread(&request) {
+                        if let Some(id) = request.get("id") {
+                            let mut queue = requests.lock().unwrap();
+                            if queue.len() >= 32 {
+                                queue.remove(0);
+                            }
+                            queue.push(id.clone());
+                        }
+                        msg = inject(request, config);
+                    }
+                }
+                if msg.is_close() || output.send(msg).is_err() {
+                    break;
+                }
+                if initialized {
+                    let _ = tx.send(Ok(Event::Connected));
+                    ctx.request_repaint();
+                }
+            }
+        }
+        let _ = client.get_ref().shutdown(Shutdown::Both);
+        let _ = proxy.kill();
+        let _ = proxy.wait();
+        result.context("Codex 서버 연결 실패")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_terminal_retries_after_disconnect_and_failed_proxy() -> Result<()> {
+        use tungstenite::client::IntoClientRequest;
+        let mut cmd = portable_pty::CommandBuilder::new("codex");
+        let mut attempt = 0;
+        let bridge = Bridge::listen(
+            &mut cmd,
+            egui::Context::default(),
+            move |mut client, _, _| {
+                attempt += 1;
+                if attempt == 2 {
+                    anyhow::bail!("서버 연결 실패");
+                }
+                client.send(Message::text(attempt.to_string()))?;
+                if attempt == 3 {
+                    let input = client.read()?;
+                    client.send(input)?;
+                    let _ = client.read();
+                }
+                Ok(())
+            },
+        )?;
+        let addr = cmd.get_argv()[2].to_string_lossy();
+        let token = cmd
+            .get_env("LITE_IDE_CODEX_TERMINAL_TOKEN")
+            .unwrap()
+            .to_string_lossy();
+        let connect = |token: &str| -> Result<_> {
+            let mut req = addr.as_ref().into_client_request()?;
+            req.headers_mut()
+                .insert("Authorization", format!("Bearer {token}").parse()?);
+            let tcp = TcpStream::connect(addr.trim_start_matches("ws://"))?;
+            tcp.set_read_timeout(Some(Duration::from_secs(3)))?;
+            Ok(tungstenite::client(req, tcp)
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .0)
+        };
+        let mut first = connect(&token)?;
+        assert_eq!(first.read()?, Message::text("1"));
+        assert!(first.read().is_err());
+        assert!(connect("invalid").is_err());
+        assert!(connect(&token)?.read().is_err());
+        let mut retry = connect(&token)?;
+        assert_eq!(retry.read()?, Message::text("3"));
+        let draft = Message::text("다시 입력");
+        retry.send(draft.clone())?;
+        assert_eq!(retry.read()?, draft);
+        drop(bridge);
+        assert!(retry.read().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn temporary_structured_thread_cannot_replace_the_main_session() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let main = "00000000-aaaa-bbbb-cccc-123456789abc";
+        let temp = "00000000-aaaa-bbbb-cccc-123456789abd";
+        for request in [
+            json!({"id":"temporary-structured-123","method":"thread/start","params":{}}),
+            json!({"id":2,"method":"thread/start","params":{"ephemeral":true}}),
+        ] {
+            assert!(!binds_thread(&request));
+        }
+        let ids = Mutex::new(vec![json!(1), json!(2)]);
+        let reply = |id, thread: &str, ephemeral| {
+            json!({"id":id,"result":{"thread":{
+                "id":thread,"cwd":root,"ephemeral":ephemeral,"status":{"type":"active"}
+            }}})
+            .to_string()
+        };
+        assert!(matches!(
+            binding(&reply(1, main, false), &ids, &root),
+            Some(Event::Bound(id, Status::Running)) if id == main
+        ));
+        assert!(binding(&reply(2, temp, true), &ids, &root).is_none());
+        assert!(ids.lock().unwrap().is_empty());
+        Ok(())
+    }
+
     #[test]
     fn large_reconnect_preserves_the_entire_message_and_final_status() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -492,7 +646,6 @@ fn browser_probe() -> Result<()> {
 #[test]
 #[ignore = "로컬 Codex 연결"]
 fn authenticated_proxy_handles_read_only_rpc() -> Result<()> {
-    use tungstenite::client::IntoClientRequest;
     let mut cmd = portable_pty::CommandBuilder::new("codex");
     let cwd = std::env::current_dir()?;
     let root = crate::git::worktrees(&cwd)?
@@ -501,7 +654,21 @@ fn authenticated_proxy_handles_read_only_rpc() -> Result<()> {
         .max_by_key(|t| t.root.components().count())
         .unwrap()
         .root;
-    let _bridge = Bridge::start(&mut cmd, root.clone(), json!({}), egui::Context::default())?;
+    let bridge = Bridge::start(&mut cmd, root.clone(), json!({}), egui::Context::default())?;
+    read_only_rpc(&cmd, &root)?;
+    read_only_rpc(&cmd, &root)?;
+    for _ in 0..2 {
+        let next = || bridge.events.recv_timeout(Duration::from_secs(3));
+        assert!(matches!(next()??, Event::Connecting));
+        assert!(matches!(next()??, Event::Connected));
+        assert!(matches!(next()??, Event::Disconnected));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn read_only_rpc(cmd: &portable_pty::CommandBuilder, root: &Path) -> Result<()> {
+    use tungstenite::client::IntoClientRequest;
     let addr = cmd.get_argv()[2].to_string_lossy();
     let mut req = addr.as_ref().into_client_request()?;
     let token = cmd
@@ -535,7 +702,7 @@ fn authenticated_proxy_handles_read_only_rpc() -> Result<()> {
     }
     let mut replies = Vec::new();
     for id in ["ordinary-config-read", "tui-project-trust-read-probe"] {
-        socket.send(Message::text(json!({"id":id,"method":"config/read","params":{"cwd":crate::git::cli_path(&root)?,"includeLayers":true}}).to_string()))?;
+        socket.send(Message::text(json!({"id":id,"method":"config/read","params":{"cwd":crate::git::cli_path(root)?,"includeLayers":true}}).to_string()))?;
         loop {
             let data: Value = serde_json::from_str(socket.read()?.to_text()?)?;
             if data["id"] == id {
@@ -546,7 +713,7 @@ fn authenticated_proxy_handles_read_only_rpc() -> Result<()> {
         }
     }
     // 기존 명시적 선택이나 원본 저장소 자체의 조회는 그대로 유지해야 합니다.
-    if replies[0].get(crate::git::cli_path(&root)?).is_some() || !root.join(".git").is_file() {
+    if replies[0].get(crate::git::cli_path(root)?).is_some() || !root.join(".git").is_file() {
         assert!(replies[0] == replies[1]);
     }
     Ok(())

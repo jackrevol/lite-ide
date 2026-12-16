@@ -181,6 +181,9 @@ impl Report {
 fn sessions(data: &Value, root: &Path) -> Vec<Session> {
     let mut list = vec![];
     for entry in data["data"].as_array().into_iter().flatten() {
+        if entry["ephemeral"] == true || entry["attachedToThreadId"].is_string() {
+            continue;
+        }
         let Some(id) = entry["id"].as_str().filter(|s| valid_id(s)) else {
             continue;
         };
@@ -294,10 +297,21 @@ pub struct Monitor {
     pub report: Report,
     pub error: String,
     pending: Option<(bool, Receiver<Result<Report>>)>,
+    reconnect: bool,
     next: Option<Instant>,
     full: Option<Instant>,
 }
 impl Monitor {
+    pub fn account_status(&self) -> Status {
+        if !self.error.is_empty() || !self.report.error.is_empty() {
+            Status::Disconnected
+        } else if self.report.quota.checked.is_some() {
+            Status::Connected
+        } else {
+            Status::Connecting
+        }
+    }
+
     pub fn fixture(&mut self, root: &Path) {
         self.enabled = true;
         self.report.root = root.to_owned();
@@ -319,6 +333,10 @@ impl Monitor {
     pub fn refresh(&mut self) {
         self.full = None;
         self.next = None
+    }
+    pub fn reconnect(&mut self) {
+        self.reconnect = true;
+        self.refresh();
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
@@ -358,7 +376,8 @@ impl Monitor {
         if full || different || (active && self.next.is_none_or(|t| t <= now)) {
             let (tx, rx) = mpsc::channel();
             let path = root.to_owned();
-            let connect = self.revision == 0 || !self.error.is_empty();
+            let connect =
+                std::mem::take(&mut self.reconnect) || self.revision == 0 || !self.error.is_empty();
             let wake = ctx.clone();
             thread::spawn(move || {
                 let _ = tx.send(inspect(path, full, connect));
@@ -385,6 +404,19 @@ impl Monitor {
 mod tests {
     use super::*;
     #[test]
+    fn cached_quota_does_not_mask_a_failed_account_check() {
+        let mut monitor = Monitor::default();
+        assert_eq!(monitor.account_status(), Status::Connecting);
+        monitor.fixture(Path::new("."));
+        assert_eq!(monitor.account_status(), Status::Connected);
+        monitor.report.error = "한도 조회 실패".into();
+        assert_eq!(monitor.account_status(), Status::Disconnected);
+        monitor.report.error.clear();
+        monitor.error = "연결 실패".into();
+        assert_eq!(monitor.account_status(), Status::Disconnected);
+    }
+
+    #[test]
     fn resumes_only_verified_parent_in_the_selected_worktree() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
@@ -393,6 +425,8 @@ mod tests {
         let other = "00000000-aaaa-bbbb-cccc-123456789abe";
         let data = json!({"data":[
             {"id":parent,"cwd":root,"preview":"대화"},
+            {"id":other,"cwd":root,"ephemeral":true},
+            {"id":other,"cwd":root,"attachedToThreadId":parent},
             {"id":child,"cwd":root,"parentThreadId":parent},
             {"id":other,"cwd":root.parent()},
             {"id":"--last","cwd":root}
@@ -558,6 +592,8 @@ pub fn verify_thread(root: PathBuf, id: String) -> Result<bool> {
         let result = client.call("thread/read", json!({"threadId":id,"includeTurns":false}))?;
         let thread = &result["thread"];
         Ok(thread["id"] == id
+            && thread["ephemeral"] != true
+            && !thread["attachedToThreadId"].is_string()
             && thread["cwd"]
                 .as_str()
                 .and_then(|p| Path::new(p).canonicalize().ok())

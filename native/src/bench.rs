@@ -124,15 +124,18 @@ impl Benchmark {
         match self.step {
             Step::Prompt if term.text().contains("codex>") => {
                 ui.egui_winit.egui_input_mut().events.extend([
-                    Event::Ime(egui::ImeEvent::Commit("검증_INPUT".into())),
+                    Event::Ime(egui::ImeEvent::Commit("검증_".into())),
+                    key(Key::R, true),
+                    Event::Ime(egui::ImeEvent::Commit("INPUT".into())),
                     key(Key::Enter, false),
                 ]);
                 self.step = Step::Input;
             }
             Step::Input if term.text().contains("OK") => {
                 ensure!(
-                    term.text().matches("검증_INPUT").count() == 1,
-                    "한글 입력 중복 또는 누락"
+                    term.text().matches("RETRY").count() == 1
+                        && term.text().matches("검증_INPUT").count() == 1,
+                    "Ctrl+R 또는 재연결 전후 입력 중복·누락"
                 );
                 ui.egui_winit
                     .egui_input_mut()

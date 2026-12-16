@@ -24,6 +24,8 @@ struct Params {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
+    Connecting,
+    Connected,
     Disconnected,
     Startup,
     Running,
@@ -36,6 +38,8 @@ pub enum Status {
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Connecting => "연결 중",
+            Self::Connected => "연결됨",
             Self::Disconnected => "연결 안 됨",
             Self::Startup => "Startup 스크립트 실행 중",
             Self::Running => "작업 중",

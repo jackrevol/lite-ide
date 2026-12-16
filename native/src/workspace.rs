@@ -190,6 +190,9 @@ impl TreeState {
         let Some(term) = self.terminals.get(&kind).filter(|t| !t.closed) else {
             return Status::Disconnected;
         };
+        if let Some(status @ (Status::Disconnected | Status::Connecting)) = self.live {
+            return status;
+        }
         if term.waiting {
             return Status::Waiting;
         }
@@ -495,6 +498,10 @@ impl Workspace {
         {
             s.sessions.items = self.monitor.report.sessions.clone();
             if let Some(live) = s.live
+                && !matches!(
+                    live,
+                    Status::Connecting | Status::Connected | Status::Disconnected
+                )
                 && let Some(session) = s.sessions.items.iter_mut().find(|v| v.id == s.task.thread)
             {
                 session.status = live;
@@ -673,6 +680,20 @@ impl Workspace {
             if let Some(bridge) = &tree.bridge {
                 for event in bridge.events.try_iter() {
                     match event {
+                        Ok(bridge::Event::Connecting) => tree.live = Some(Status::Connecting),
+                        Ok(bridge::Event::Connected) => {
+                            tree.live = Some(Status::Connected);
+                            if let Some(term) = tree.terminals.get_mut(&Kind::Codex) {
+                                term.waiting = false;
+                            }
+                        }
+                        Ok(bridge::Event::Disconnected) => {
+                            tree.live = Some(Status::Disconnected);
+                            if let Some(term) = tree.terminals.get_mut(&Kind::Codex) {
+                                term.waiting = false;
+                            }
+                            self.monitor.reconnect();
+                        }
                         Ok(bridge::Event::Bound(id, status)) => {
                             tree.task.thread = id;
                             tree.live = Some(status);
@@ -699,7 +720,10 @@ impl Workspace {
                                 s.status = status;
                             }
                         }
-                        Err(e) => self.error = Some(e.to_string()),
+                        Err(e) => {
+                            tree.live = Some(Status::Disconnected);
+                            self.error = Some(e.to_string());
+                        }
                     }
                 }
             }
@@ -805,30 +829,17 @@ impl Workspace {
                     return;
                 }
                 if kind == Kind::Codex
-                    && (state.reopen
-                        || state.preparing.is_some()
-                        || state.pending.is_some()
-                        || state.resume_error.is_some())
+                    && (state.reopen || state.preparing.is_some() || state.pending.is_some())
                 {
                     Frame::new()
                         .inner_margin(e::Margin::symmetric(12, 9))
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                let connection_error =
-                                    (!self.monitor.error.is_empty()).then_some(&self.monitor.error);
-                                if let Some(err) = state.resume_error.as_ref().or(connection_error)
-                                {
-                                    ui.label(Text::new(err).size(11.).color(RED));
+                                if !self.monitor.error.is_empty() {
+                                    ui.label(Text::new(&self.monitor.error).size(11.).color(RED));
                                     if ui.button("다시 연결").clicked() {
-                                        if state.resume_error.take().is_some() {
-                                            state.reopen = true;
-                                        }
-                                        self.monitor.refresh();
+                                        self.monitor.reconnect();
                                         ui.ctx().request_repaint();
-                                    }
-                                    if state.resume_error.is_some() && ui.button("닫기").clicked()
-                                    {
-                                        state.resume_error = None;
                                     }
                                 } else {
                                     let label = if state.reopen {
@@ -897,6 +908,12 @@ impl Workspace {
                         .inner_margin(e::Margin::symmetric(12, 9))
                         .show(ui, |ui| {
                             chrome::compact(ui);
+                            if let Some(err) = &state.resume_error {
+                                ui.label(Text::new(err).size(11.).color(RED));
+                                ui.label(muted(
+                                    "대화 목록에서 이 작업의 기존 대화를 선택할 수 있습니다.",
+                                ));
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 let message = if state.terminals.contains_key(&kind) {
                                     "터미널이 종료되었습니다."
@@ -916,6 +933,7 @@ impl Workspace {
                                         .on_hover_text(&state.task.thread)
                                         .clicked()
                                 {
+                                    state.resume_error = None;
                                     state.reopen = true;
                                     state.validated = false;
                                     state.verify = None;
@@ -1140,6 +1158,70 @@ mod tests {
         process::Command,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn sidebar_tracks_the_main_terminal_across_temporary_threads_and_reconnects() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(dir.path())
+                .status()?
+                .success()
+        );
+        let mut ws = Workspace::new(Some(dir.path()));
+        let ctx = e::Context::default();
+        let mut shell = portable_pty::CommandBuilder::new("/bin/sh");
+        shell.args(["-c", "read input"]);
+        ws.start(Kind::Codex, shell, &ctx)?;
+        let mut cmd = portable_pty::CommandBuilder::new("codex");
+        let mut bridge = bridge::Bridge::start(
+            &mut cmd,
+            dir.path().canonicalize()?,
+            serde_json::json!({}),
+            ctx.clone(),
+        )?;
+        let (tx, events) = mpsc::channel();
+        bridge.events = events;
+        ws.trees[0].bridge = Some(bridge);
+        let main = "00000000-aaaa-bbbb-cccc-123456789abc";
+        let temporary = "00000000-aaaa-bbbb-cccc-123456789abd";
+        let check = |ws: &mut Workspace, event, expected| -> Result<()> {
+            tx.send(Ok(event)).unwrap();
+            ws.receive(&ctx);
+            assert_eq!(ws.trees[0].status(Kind::Codex), expected);
+            Ok(())
+        };
+        use bridge::Event;
+        check(&mut ws, Event::Connecting, Status::Connecting)?;
+        check(&mut ws, Event::Connected, Status::Connected)?;
+        check(
+            &mut ws,
+            Event::Bound(main.into(), Status::Running),
+            Status::Running,
+        )?;
+        check(
+            &mut ws,
+            Event::Changed(temporary.into(), Status::Disconnected),
+            Status::Running,
+        )?;
+        ws.codex()?.waiting = true;
+        check(&mut ws, Event::Disconnected, Status::Disconnected)?;
+        check(&mut ws, Event::Connecting, Status::Connecting)?;
+        check(&mut ws, Event::Connected, Status::Connected)?;
+        check(
+            &mut ws,
+            Event::Bound(main.into(), Status::Waiting),
+            Status::Waiting,
+        )?;
+        check(
+            &mut ws,
+            Event::Changed(main.into(), Status::Completed),
+            Status::Completed,
+        )?;
+        assert_eq!(ws.trees[0].task.thread, main);
+        Ok(())
+    }
 
     #[test]
     fn switching_worktrees_keeps_the_original_pty_and_tab() -> Result<()> {
