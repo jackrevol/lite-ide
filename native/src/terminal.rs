@@ -2,6 +2,7 @@ mod copy;
 pub use copy::Answers;
 mod find;
 mod ime;
+mod wheel;
 use anyhow::Result;
 use egui::{Color32 as C, Event, ImeEvent, Key, Rect, vec2};
 pub use find::Search;
@@ -17,6 +18,7 @@ use std::{
     thread,
 };
 use vt100::{Color, Parser};
+use wheel::Wheel;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -85,6 +87,8 @@ pub fn launch_codex(
         "tui.alternate_screen=\"always\"",
         "--config",
         "tui.fullscreen_transcript=true",
+        "--config",
+        "tui.mouse_scroll_speed=1.0",
         "--config",
         "features.tui_workspace=false",
     ]);
@@ -270,49 +274,6 @@ fn navigation_key(key: Key, m: egui::Modifiers, application: bool) -> Option<Str
     } else {
         format!("\x1b[{suffix}")
     })
-}
-
-// egui가 포인트로 환산한 실제 이동 거리를 누적합니다. 작은 트랙패드 입력을
-// 프레임마다 한 줄로 올림하면 같은 거리도 이벤트 빈도에 따라 더 빨리 움직입니다.
-#[derive(Default)]
-struct Wheel {
-    remainder: f32,
-    alternate: bool,
-    last_input: f64,
-}
-
-impl Wheel {
-    fn steps(
-        &mut self,
-        delta: f32,
-        line_height: f32,
-        rows: u16,
-        alternate: bool,
-        now: f64,
-    ) -> isize {
-        if self.alternate != alternate || now - self.last_input > 0.4 {
-            self.remainder = 0.;
-        }
-        self.alternate = alternate;
-        if delta == 0. {
-            return 0;
-        }
-        self.last_input = now;
-        if self.remainder * delta < 0. {
-            self.remainder = 0.;
-        }
-        // 일반 화면은 기존 절반 속도를 유지합니다. 대체 화면에서는 한 번에
-        // PageUp/Down 하나를 보내므로 화면 높이의 절반을 넘겨야 전송합니다.
-        let distance = if alternate {
-            line_height * (f32::from(rows) * 0.5).clamp(6., 24.)
-        } else {
-            line_height * 2.
-        };
-        self.remainder += delta;
-        let steps = (self.remainder / distance).trunc() as isize;
-        self.remainder %= distance;
-        if alternate { steps.signum() } else { steps }
-    }
 }
 
 // PTY 커서에서 시작해 아직 터미널에 반영되지 않은 셀 뒤에 화면 커서를 둡니다.
@@ -704,24 +665,21 @@ impl Terminal {
                         crate::desktop::open_link(&self.root, &target)?;
                     }
                 }
-            }
-            let (delta, now) = ui.input(|i| (i.raw_scroll_delta.y, i.time));
-            let steps = self.wheel.steps(
-                delta,
-                cell.y,
-                rows,
-                self.parser.screen().alternate_screen(),
-                now,
-            );
-            if steps != 0 {
-                let screen = self.parser.screen_mut();
-                if screen.alternate_screen() {
-                    self.writer
-                        .write_all(if steps > 0 { b"\x1b[5~" } else { b"\x1b[6~" })?;
-                } else {
-                    screen.set_scrollback(screen.scrollback().saturating_add_signed(steps));
+                let steps = ui.input(|i| {
+                    self.wheel
+                        .steps(&i.events, cell.y, screen.alternate_screen())
+                });
+                if steps != 0 {
+                    let screen = self.parser.screen_mut();
+                    if !screen.alternate_screen() {
+                        screen.set_scrollback(screen.scrollback().saturating_add_signed(steps));
+                    } else if !self.closed {
+                        wheel::report(screen, self.writer.as_mut(), row, col, steps)?;
+                    }
                 }
             }
+        } else {
+            self.wheel = Wheel::default();
         }
         if response.clicked() || response.drag_started() {
             ui.memory_mut(|m| m.stop_text_input());
@@ -1014,50 +972,26 @@ mod tests {
         };
         render(&mut term, MouseWheelUnit::Point, 0.);
         term.parser.process("line\r\n".repeat(50).as_bytes());
-        for _ in 0..39 {
+        for _ in 0..19 {
             assert_eq!(render(&mut term, MouseWheelUnit::Point, 1.), 0);
         }
         assert_eq!(render(&mut term, MouseWheelUnit::Point, 1.), 1);
         assert_eq!(render(&mut term, MouseWheelUnit::Line, 1.), 2);
         assert_eq!(render(&mut term, MouseWheelUnit::Point, 0.), 2);
         assert_eq!(render(&mut term, MouseWheelUnit::Line, -1.), 1);
+
+        // Codex와 같은 대체 화면에서 실제 렌더러가 PTY에 쓰는 바이트를 검사합니다.
+        let written = tempfile::NamedTempFile::new()?;
+        term.writer = Box::new(written.reopen()?);
+        term.parser
+            .process(b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+        render(&mut term, MouseWheelUnit::Line, 1.);
+        render(&mut term, MouseWheelUnit::Point, -10.);
+        render(&mut term, MouseWheelUnit::Point, -10.);
+        render(&mut term, MouseWheelUnit::Point, 0.);
+        let bytes = std::fs::read(written.path())?;
+        assert_eq!(bytes, b"\x1b[<64;12;5M\x1b[<65;12;5M");
         Ok(())
-    }
-
-    #[test]
-    fn wheel_uses_distance_independent_of_frame_rate() {
-        for sign in [1., -1.] {
-            for (alternate, expected) in [(false, 8), (true, 1)] {
-                for frames in [1, 4, 16, 320, 640] {
-                    let mut wheel = Wheel::default();
-                    let total: isize = (0..frames)
-                        .map(|i| {
-                            wheel.steps(
-                                sign * 320. / frames as f32,
-                                20.,
-                                32,
-                                alternate,
-                                i as f64 / 120.,
-                            )
-                        })
-                        .sum();
-                    assert_eq!(total, sign as isize * expected);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn wheel_clears_residuals_on_reversal_pause_and_screen_change() {
-        let mut w = Wheel::default();
-        assert_eq!(w.steps(39., 20., 32, false, 0.), 0);
-        assert_eq!(w.steps(-40., 20., 32, false, 0.1), -1);
-        assert_eq!(w.steps(319., 20., 32, true, 0.2), 0);
-        assert_eq!(w.steps(2., 20., 32, true, 1.), 0);
-        assert_eq!(w.steps(39., 20., 32, false, 1.1), 0);
-        assert_eq!(w.steps(0., 20., 32, false, 1.2), 0);
-        assert_eq!(w.steps(1., 20., 32, false, 1.3), 1);
-        assert_eq!(w.steps(-1600., 20., 32, true, 1.4), -1);
     }
 
     #[test]
@@ -1081,6 +1015,14 @@ mod tests {
         assert!(!cmd.get_argv().iter().any(|arg| arg == flag));
         let start = launch_codex(&std::env::temp_dir(), &task, None, false, "새 대화", &[])?;
         assert!(start.get_argv().iter().any(|arg| arg == flag));
+        for command in [&cmd, &start] {
+            assert!(
+                command
+                    .get_argv()
+                    .iter()
+                    .any(|arg| arg == "tui.mouse_scroll_speed=1.0")
+            );
+        }
         Ok(())
     }
     #[test]
