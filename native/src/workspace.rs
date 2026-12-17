@@ -696,7 +696,24 @@ impl Workspace {
                             }
                             self.monitor.reconnect();
                         }
-                        Ok(bridge::Event::Bound(id, status)) => {
+                        Ok(bridge::Event::AnswerDelta(id, item, delta)) => {
+                            if id == tree.task.thread
+                                && let Some(term) = tree.terminals.get_mut(&Kind::Codex)
+                            {
+                                term.answers.delta(item, &delta);
+                            }
+                        }
+                        Ok(bridge::Event::Answer(id, text)) => {
+                            if id == tree.task.thread
+                                && let Some(term) = tree.terminals.get_mut(&Kind::Codex)
+                            {
+                                term.answers.push(&text);
+                            }
+                        }
+                        Ok(bridge::Event::Bound(id, status, answers)) => {
+                            if let Some(term) = tree.terminals.get_mut(&Kind::Codex) {
+                                term.answers = answers;
+                            }
                             tree.task.thread = id;
                             tree.live = Some(status);
                             if let Some(s) = tree
@@ -1208,7 +1225,7 @@ mod tests {
         check(&mut ws, Event::Connected, Status::Connected)?;
         check(
             &mut ws,
-            Event::Bound(main.into(), Status::Running),
+            Event::Bound(main.into(), Status::Running, Default::default()),
             Status::Running,
         )?;
         check(
@@ -1216,13 +1233,31 @@ mod tests {
             Event::Changed(temporary.into(), Status::Disconnected),
             Status::Running,
         )?;
+        check(
+            &mut ws,
+            Event::Answer(temporary.into(), "다른 대화".into()),
+            Status::Running,
+        )?;
+        check(
+            &mut ws,
+            Event::AnswerDelta(main.into(), "msg".into(), "진행 중".into()),
+            Status::Running,
+        )?;
+        check(
+            &mut ws,
+            Event::Answer(main.into(), "답변 내용".into()),
+            Status::Running,
+        )?;
+        let mut expected = crate::terminal::Answers::default();
+        expected.push("답변 내용");
+        assert_eq!(ws.codex()?.answers, expected);
         ws.codex()?.waiting = true;
         check(&mut ws, Event::Disconnected, Status::Disconnected)?;
         check(&mut ws, Event::Connecting, Status::Connecting)?;
         check(&mut ws, Event::Connected, Status::Connected)?;
         check(
             &mut ws,
-            Event::Bound(main.into(), Status::Waiting),
+            Event::Bound(main.into(), Status::Waiting, Default::default()),
             Status::Waiting,
         )?;
         check(

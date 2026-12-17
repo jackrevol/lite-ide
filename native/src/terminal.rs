@@ -1,3 +1,5 @@
+mod copy;
+pub use copy::Answers;
 mod find;
 mod ime;
 use anyhow::Result;
@@ -324,6 +326,7 @@ pub struct Terminal {
     wheel: Wheel,
     composition: String,
     echo: ime::Echo,
+    pub answers: Answers,
     pub closed: bool,
     pub packets: u64,
     pub waiting: bool,
@@ -389,6 +392,7 @@ impl Terminal {
             wheel: Wheel::default(),
             composition: String::new(),
             echo: Default::default(),
+            answers: Default::default(),
             closed: false,
             packets: 0,
             waiting: false,
@@ -500,13 +504,7 @@ impl Terminal {
         let copy_key = matches!(event,Event::Key{key:Key::C,modifiers:m,pressed:true,..} if m.ctrl || m.mac_cmd);
         if copy_key || matches!(event, Event::Copy) {
             if let Some((a, b)) = self.selection {
-                let (start, end) = (a.min(b), a.max(b));
-                ctx.copy_text(self.parser.screen().contents_between(
-                    start.0,
-                    start.1,
-                    end.0,
-                    end.1 + 1,
-                ));
+                ctx.copy_text(self.copy_text(Some((a.min(b), a.max(b)))));
                 return Ok(());
             }
             if modifiers.shift || matches!(event,Event::Key{modifiers:m,..} if m.shift||m.mac_cmd) {

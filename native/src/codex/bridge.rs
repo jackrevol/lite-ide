@@ -1,4 +1,5 @@
 use super::*;
+use crate::terminal::Answers;
 use serde::Deserialize;
 use std::{
     net::{Shutdown, TcpListener, TcpStream},
@@ -102,7 +103,60 @@ struct BoundThread {
     source: Value,
     #[serde(default)]
     status: Value,
-    turns: Option<Vec<status::Turn>>,
+    turns: Option<Vec<BoundTurn>>,
+}
+
+#[derive(Deserialize)]
+struct BoundTurn {
+    #[serde(default)]
+    status: Value,
+    #[serde(default)]
+    items: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+struct Item {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+}
+
+impl Item {
+    fn answer(self) -> Option<String> {
+        match self.kind.as_deref()? {
+            "agentMessage" | "plan" => self.text,
+            _ => None,
+        }
+    }
+}
+
+fn answer_event(text: &str) -> Option<Event> {
+    if !text.contains("item/agentMessage/delta")
+        && !(text.contains("item/completed")
+            && (text.contains("agentMessage") || text.contains("plan")))
+    {
+        return None;
+    }
+    #[derive(Deserialize)]
+    #[serde(tag = "method", content = "params", rename_all_fields = "camelCase")]
+    enum Notice {
+        #[serde(rename = "item/agentMessage/delta")]
+        Delta {
+            thread_id: String,
+            item_id: String,
+            delta: String,
+        },
+        #[serde(rename = "item/completed")]
+        Done { thread_id: String, item: Item },
+    }
+    match serde_json::from_str(text).ok()? {
+        Notice::Delta {
+            thread_id,
+            item_id,
+            delta,
+        } => Some(Event::AnswerDelta(thread_id, item_id, delta)),
+        Notice::Done { thread_id, item } => Some(Event::Answer(thread_id, item.answer()?)),
+    }
 }
 
 fn binding(text: &str, ids: &Mutex<Vec<Value>>, root: &Path) -> Option<Event> {
@@ -130,7 +184,14 @@ fn binding(text: &str, ids: &Mutex<Vec<Value>>, root: &Path) -> Option<Event> {
         .as_deref()
         .and_then(|v| v.last())
         .map_or(&Value::Null, |last| &last.status);
-    Some(Event::Bound(t.id, Status::read(&t.status, turn)))
+    let state = Status::read(&t.status, turn);
+    let mut answers = Answers::default();
+    for turn in t.turns.into_iter().flatten() {
+        for text in turn.items.into_iter().filter_map(Item::answer) {
+            answers.push(&text);
+        }
+    }
+    Some(Event::Bound(t.id, state, answers))
 }
 
 fn forward_reply<W: Write + Read>(socket: &mut WebSocket<W>, msg: Message) -> Result<()> {
@@ -156,7 +217,9 @@ pub enum Event {
     Connecting,
     Connected,
     Disconnected,
-    Bound(String, Status),
+    Bound(String, Status, Answers),
+    Answer(String, String),
+    AnswerDelta(String, String, String),
     Changed(String, Status),
 }
 pub struct Bridge {
@@ -341,6 +404,11 @@ fn relay(
                         ctx.request_repaint();
                     }
                     if let Message::Text(text) = &msg
+                        && let Some(event) = answer_event(text)
+                    {
+                        let _ = tx.send(Ok(event));
+                    }
+                    if let Message::Text(text) = &msg
                         && let Some(event) = binding(text, &requests, root)
                     {
                         let _ = tx.send(Ok(event));
@@ -399,6 +467,44 @@ fn relay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_source_uses_agent_text_and_ignores_tool_output() {
+        let delta = json!({"method":"item/agentMessage/delta","params":{
+            "threadId":"main","itemId":"answer","delta":"첫 문장"
+        }});
+        assert!(matches!(answer_event(&delta.to_string()),
+            Some(Event::AnswerDelta(thread, item, text)) if thread == "main" && item == "answer" && text == "첫 문장"));
+        let mut done = json!({"method":"item/completed","params":{
+            "threadId":"main","item":{"type":"agentMessage","text":"첫 문장\n다음 문장"}
+        }});
+        assert!(matches!(answer_event(&done.to_string()),
+            Some(Event::Answer(thread, text)) if thread == "main" && text == "첫 문장\n다음 문장"));
+        done["params"]["item"]["type"] = json!("commandExecution");
+        done["params"]["item"]["text"] = json!("agentMessage");
+        assert!(answer_event(&done.to_string()).is_none());
+    }
+
+    #[test]
+    fn resume_restores_only_answer_text_for_copy() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let reply = json!({"id":4,"result":{"thread":{
+            "id":"00000000-aaaa-bbbb-cccc-123456789abc","cwd":root,
+            "turns":[{"status":"completed","items":[
+                {"type":"userMessage","content":[{"text":"요청"}]},
+                {"type":"commandExecution","aggregatedOutput":"실행 결과"},
+                {"type":"agentMessage","text":"문단 하나\n\n문단 둘"}
+            ]}]
+        }}});
+        let mut expected = Answers::default();
+        expected.push("문단 하나\n\n문단 둘");
+        let event = binding(&reply.to_string(), &Mutex::new(vec![json!(4)]), &root);
+        assert!(
+            matches!(event, Some(Event::Bound(_, Status::Completed, answers)) if answers == expected)
+        );
+        Ok(())
+    }
 
     #[test]
     fn same_terminal_retries_after_disconnect_and_failed_proxy() -> Result<()> {
@@ -473,7 +579,7 @@ mod tests {
         };
         assert!(matches!(
             binding(&reply(1, main, false), &ids, &root),
-            Some(Event::Bound(id, Status::Running)) if id == main
+            Some(Event::Bound(id, Status::Running, _)) if id == main
         ));
         assert!(binding(&reply(2, temp, true), &ids, &root).is_none());
         assert!(ids.lock().unwrap().is_empty());
@@ -493,7 +599,7 @@ mod tests {
         }}})
         .to_string();
         assert!(matches!(binding(&text, &queue, &root),
-            Some(Event::Bound(bound, Status::Running)) if bound == id));
+            Some(Event::Bound(bound, Status::Running, _)) if bound == id));
         assert!(binding(&text, &queue, &root).is_none());
         let messages = [
             Message::text("이전"),
@@ -531,7 +637,7 @@ mod tests {
         assert!(bind(root.parent().unwrap(), Value::Null).is_none());
         assert!(matches!(
             bind(&root, Value::Null),
-            Some(Event::Bound(_, Status::Waiting))
+            Some(Event::Bound(_, Status::Waiting, _))
         ));
         Ok(())
     }

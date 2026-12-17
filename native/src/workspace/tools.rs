@@ -960,7 +960,7 @@ impl TreeState {
                         *dialog = Some(Dialog::Stop(kind));
                     }
                     if icon(ui, Icon::Copy, "화면 복사").clicked() {
-                        ui.ctx().copy_text(t.text());
+                        ui.ctx().copy_text(t.copy_text(None));
                     }
                     if icon(ui, Icon::Folder, "파일 경로 삽입").clicked()
                         && let Some(paths) = rfd::FileDialog::new().pick_files()
