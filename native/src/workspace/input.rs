@@ -5,7 +5,11 @@ use e::{Event, Key};
 // 이전 프레임에서 입력을 받던 PTY에만 전달하고, 창과 메뉴는 직접 입력을 처리합니다.
 impl Workspace {
     pub fn route_input(&mut self, ctx: &e::Context, raw: &mut e::RawInput) {
-        if self.dialog.is_some() || self.tools.open() || e::Popup::is_any_open(ctx) {
+        if self.dialog.is_some() {
+            tasks::route_editor_input(ctx, &mut raw.events);
+            return;
+        }
+        if self.tools.open() || e::Popup::is_any_open(ctx) {
             return;
         }
         // 검색 표시줄이 열려 있어도 실제 입력란에 포커스가 있을 때만 키를 넘깁니다.

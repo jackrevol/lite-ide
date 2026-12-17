@@ -572,6 +572,12 @@ impl Workspace {
             _ => {}
         }
     }
+    pub fn fixture_purpose(&self) -> Option<&str> {
+        match &self.dialog {
+            Some(Dialog::Create { purpose, .. }) => Some(purpose),
+            _ => None,
+        }
+    }
     pub fn fixture_view(&self) -> &'static str {
         if self.saved.preferences.hide_changes {
             "hidden"

@@ -272,32 +272,46 @@ fn navigation_key(key: Key, m: egui::Modifiers, application: bool) -> Option<Str
     })
 }
 
-// 일반 화면은 행, Codex 대체 화면은 페이지 단위입니다. 두 번의 반 칸을
-// 합쳐야 작은 휠 입력이 매번 한 칸으로 반올림되지 않습니다.
+// egui가 포인트로 환산한 실제 이동 거리를 누적합니다. 작은 트랙패드 입력을
+// 프레임마다 한 줄로 올림하면 같은 거리도 이벤트 빈도에 따라 더 빨리 움직입니다.
 #[derive(Default)]
 struct Wheel {
-    remainder: isize,
+    remainder: f32,
     alternate: bool,
+    last_input: f64,
 }
 
 impl Wheel {
-    fn steps(&mut self, delta: f32, line_height: f32, alternate: bool) -> isize {
+    fn steps(
+        &mut self,
+        delta: f32,
+        line_height: f32,
+        rows: u16,
+        alternate: bool,
+        now: f64,
+    ) -> isize {
+        if self.alternate != alternate || now - self.last_input > 0.4 {
+            self.remainder = 0.;
+        }
+        self.alternate = alternate;
         if delta == 0. {
             return 0;
         }
-        let direction = delta.signum() as isize;
-        if self.alternate != alternate || self.remainder.signum() != direction {
-            self.remainder = 0;
+        self.last_input = now;
+        if self.remainder * delta < 0. {
+            self.remainder = 0.;
         }
-        self.alternate = alternate;
-        let units = if alternate {
-            1
+        // 일반 화면은 기존 절반 속도를 유지합니다. 대체 화면에서는 한 번에
+        // PageUp/Down 하나를 보내므로 화면 높이의 절반을 넘겨야 전송합니다.
+        let distance = if alternate {
+            line_height * (f32::from(rows) * 0.5).clamp(6., 24.)
         } else {
-            (delta.abs() / line_height).ceil() as isize
+            line_height * 2.
         };
-        let total = (direction * units).saturating_add(self.remainder);
-        self.remainder = total % 2;
-        total / 2
+        self.remainder += delta;
+        let steps = (self.remainder / distance).trunc() as isize;
+        self.remainder %= distance;
+        if alternate { steps.signum() } else { steps }
     }
 }
 
@@ -691,10 +705,14 @@ impl Terminal {
                     }
                 }
             }
-            let delta = ui.input(|i| i.raw_scroll_delta.y);
-            let steps = self
-                .wheel
-                .steps(delta, cell.y, self.parser.screen().alternate_screen());
+            let (delta, now) = ui.input(|i| (i.raw_scroll_delta.y, i.time));
+            let steps = self.wheel.steps(
+                delta,
+                cell.y,
+                rows,
+                self.parser.screen().alternate_screen(),
+                now,
+            );
             if steps != 0 {
                 let screen = self.parser.screen_mut();
                 if screen.alternate_screen() {
@@ -968,23 +986,78 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
-    fn wheel_halves_rows_and_alternate_pages_without_losing_small_inputs() {
-        let mut w = Wheel::default();
+    fn trackpad_and_wheel_scroll_the_rendered_terminal_once() -> Result<()> {
+        use egui::{MouseWheelUnit, Pos2, RawInput};
+        let ctx = egui::Context::default();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "read input"]);
+        let mut term = Terminal::open(&std::env::temp_dir(), cmd, ctx.clone())?;
+        let render = |term: &mut Terminal, unit, dy| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 200.))),
+                events: vec![
+                    Event::PointerMoved(egui::pos2(100., 100.)),
+                    Event::MouseWheel {
+                        unit,
+                        delta: vec2(0., dy),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| term.draw(ui).unwrap());
+            });
+            term.parser.screen().scrollback()
+        };
+        render(&mut term, MouseWheelUnit::Point, 0.);
+        term.parser.process("line\r\n".repeat(50).as_bytes());
+        for _ in 0..39 {
+            assert_eq!(render(&mut term, MouseWheelUnit::Point, 1.), 0);
+        }
+        assert_eq!(render(&mut term, MouseWheelUnit::Point, 1.), 1);
+        assert_eq!(render(&mut term, MouseWheelUnit::Line, 1.), 2);
+        assert_eq!(render(&mut term, MouseWheelUnit::Point, 0.), 2);
+        assert_eq!(render(&mut term, MouseWheelUnit::Line, -1.), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_uses_distance_independent_of_frame_rate() {
         for sign in [1., -1.] {
-            for (delta, alternate, expected) in [(1., false, 1), (45., false, 3), (90., true, 1)] {
-                let mut total = 0;
-                for _ in 0..10 {
-                    total += w.steps(sign * delta, 20., alternate);
-                    assert_eq!(w.steps(0., 20., alternate), 0);
+            for (alternate, expected) in [(false, 8), (true, 1)] {
+                for frames in [1, 4, 16, 320, 640] {
+                    let mut wheel = Wheel::default();
+                    let total: isize = (0..frames)
+                        .map(|i| {
+                            wheel.steps(
+                                sign * 320. / frames as f32,
+                                20.,
+                                32,
+                                alternate,
+                                i as f64 / 120.,
+                            )
+                        })
+                        .sum();
+                    assert_eq!(total, sign as isize * expected);
                 }
-                assert_eq!(total, sign as isize * 5 * expected);
             }
         }
-        assert_eq!(w.steps(1., 20., true), 0);
-        assert_eq!(w.steps(-1., 20., true), 0);
-        assert_eq!(w.steps(-1., 20., false), 0);
-        assert_eq!(w.steps(-1., 20., false), -1);
+    }
+
+    #[test]
+    fn wheel_clears_residuals_on_reversal_pause_and_screen_change() {
+        let mut w = Wheel::default();
+        assert_eq!(w.steps(39., 20., 32, false, 0.), 0);
+        assert_eq!(w.steps(-40., 20., 32, false, 0.1), -1);
+        assert_eq!(w.steps(319., 20., 32, true, 0.2), 0);
+        assert_eq!(w.steps(2., 20., 32, true, 1.), 0);
+        assert_eq!(w.steps(39., 20., 32, false, 1.1), 0);
+        assert_eq!(w.steps(0., 20., 32, false, 1.2), 0);
+        assert_eq!(w.steps(1., 20., 32, false, 1.3), 1);
+        assert_eq!(w.steps(-1600., 20., 32, true, 1.4), -1);
     }
 
     #[test]

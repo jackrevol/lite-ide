@@ -1,6 +1,8 @@
+mod editor;
 use super::*;
 use crate::storage::{self, State, Task};
 use crate::terminal::launch_codex;
+pub(super) use editor::route_editor_input;
 use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -36,11 +38,7 @@ fn request_text(purpose: &str, requirements: &str) -> String {
 
 fn options(ui: &mut Ui, task: &mut Task, report: &crate::codex::Report) {
     ui.label(muted("작업 이름"));
-    ui.add(
-        e::TextEdit::singleline(&mut task.name)
-            .desired_width(f32::INFINITY)
-            .margin(e::Margin::same(9)),
-    );
+    editor::show(ui, editor::id("name"), &mut task.name, 1, "");
     model_options(ui, task, report);
 }
 
@@ -553,20 +551,16 @@ impl Workspace {
                             )));
                             options(ui, task, &self.monitor.report);
                             ui.label(muted("목적"));
-                            ui.add(
-                                e::TextEdit::multiline(purpose)
-                                    .desired_rows(2)
-                                    .desired_width(f32::INFINITY)
-                                    .margin(e::Margin::same(9))
-                                    .hint_text("이 작업으로 어떤 결과를 얻고 싶은지 적어 주세요."),
-                            );
+                            let purpose_id = editor::id("purpose");
+                            let first = e::TextEdit::load_state(ctx, purpose_id).is_none();
+                            let purpose_edit = editor::show(ui, purpose_id, purpose, 2,
+                                "이 작업으로 어떤 결과를 얻고 싶은지 적어 주세요.");
+                            if first {
+                                purpose_edit.response.request_focus();
+                            }
                             ui.label(muted("요구사항"));
-                            let mut editor = e::TextEdit::multiline(prompt)
-                                .desired_rows(5)
-                                .desired_width(f32::INFINITY)
-                                .margin(e::Margin::same(9))
-                                .hint_text("작업 범위, 지켜야 할 조건, 완료 기준을 적어 주세요.")
-                                .show(ui);
+                            let mut editor = editor::show(ui, editor::id("prompt"), prompt, 5,
+                                "작업 범위, 지켜야 할 조건, 완료 기준을 적어 주세요.");
                             if let Some(dir) = self.directory.as_ref().or(self.fixture_dir.as_ref())
                                 && let Ok(path) = attachments::manifest(dir, &task.attachment_id)
                             {
@@ -675,6 +669,7 @@ impl Workspace {
             self.dialog = Some(action)
         }
         if self.dialog.is_none() {
+            editor::clear(ctx);
             ctx.request_repaint();
         }
     }

@@ -383,6 +383,25 @@ impl Benchmark {
                 let raw = ui.egui_winit.egui_input_mut();
                 raw.modifiers.shift = i == 20;
                 raw.events.extend(event);
+                match i {
+                    8 => raw.events.extend([
+                        Event::Text("입력을 확인합니다.".into()),
+                        key(Key::Home, false),
+                    ]),
+                    9 => raw.events.extend([
+                        Event::Ime(egui::ImeEvent::Enabled),
+                        Event::Ime(egui::ImeEvent::Preedit("ㅎ".into())),
+                        Event::Ime(egui::ImeEvent::Preedit("한".into())),
+                    ]),
+                    10 => raw.events.extend([
+                        Event::Ime(egui::ImeEvent::Commit("한글".into())),
+                        Event::Ime(egui::ImeEvent::Disabled),
+                        Event::Text("? ".into()),
+                        key(Key::ArrowLeft, false),
+                        key(Key::Backspace, false),
+                    ]),
+                    _ => {}
+                }
             }
             Step::Refocus(i) => {
                 match i {
@@ -559,6 +578,21 @@ impl Benchmark {
                     got == expected,
                     "단축키 검사 {i} · 기대 {expected}, 실제 {got}"
                 );
+                if i == 9 || i == 10 {
+                    let purpose = ws.fixture_purpose().context("목적 입력란이 없습니다.")?;
+                    let expected = if i == 9 {
+                        "한입력을 확인합니다."
+                    } else {
+                        "한글 입력을 확인합니다."
+                    };
+                    ensure!(
+                        purpose == expected,
+                        "새 작업 한글 입력 실패 {i} · {purpose:?}"
+                    );
+                    if i == 9 {
+                        self.screenshot(ui, size, "new-task-ime")?;
+                    }
+                }
                 if (18..=20).contains(&i) {
                     let (current, total) =
                         ws.search_result().context("터미널 검색 결과가 없습니다.")?;
