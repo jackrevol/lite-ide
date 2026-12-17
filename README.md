@@ -34,6 +34,8 @@ npm run test:ui
 8. 왼쪽 아래 **Codex 사용량**에는 남은 한도와 초기화권이 표시됩니다. 제목을 누르면 초기화 시각과 가장 가까운 사용 기간을 확인할 수 있습니다. **이번 달 API 환산**은 로컬 Codex 기록에서 응답 ID 중복을 제거하고 기존 앱의 모델별 API 단가로 비용을 추정합니다. 구독 청구 금액과 다를 수 있습니다. **설정**에서 테마, 알림, 음원, 완료 세션 보관 기간, 브라우저와 자동 업데이트를 설정합니다.
 9. 작업 목록과 탭에서 순환 화살표는 연결 중, 초록색 점은 연결됨, 회색 플러그는 연결 끊김을 뜻합니다. 대화가 시작되면 초록색 파형은 작업 중, 노란색 물음표는 질문·승인 대기, 파란색 체크는 작업 완료를 나타냅니다. 보라색 도구는 초기화 실행 중을 뜻합니다. 아이콘에 마우스를 올리면 상태를 확인할 수 있습니다. 완료된 서브 탭은 × 버튼으로, 현재 연결된 대화를 제외한 완료된 메인 세션 탭은 우클릭으로 닫습니다. 탭 메뉴에서 닫은 기록을 다시 표시할 수 있습니다.
 
+터미널에서 작업 폴더 밖에 있는 로컬 문서와 이미지도 경로를 클릭해 열 수 있습니다. 절대 경로, `../`, `~/`, `file://` 링크를 지원합니다. 공백이 있는 경로는 `"../회의 자료.pdf"`처럼 따옴표로 감싸세요. 외부 JavaScript와 Python 파일은 텍스트 편집기로 엽니다.
+
 ## 키보드 조작
 
 | 동작 | macOS | Windows |
@@ -47,7 +49,7 @@ npm run test:ui
 | Codex 입력 줄바꿈 | Shift + Enter 또는 Ctrl + Enter | Shift + Enter 또는 Ctrl + Enter |
 | Codex 자동 재연결 실패 후 다시 시도 | Ctrl + R | Ctrl + R |
 
-macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터미널이 활성화된 동안 방향키, Tab, Shift + Tab, Esc, 숫자, 공백, Enter는 Codex 또는 셸로 전달됩니다. 검색이나 대화상자에서 Esc를 누르면 해당 창을 닫습니다. Codex 질문은 **메인** 그룹의 터미널 탭에서 답변합니다.
+macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터미널이 활성화된 동안 방향키, Tab, Shift + Tab, Esc, 숫자, 공백, Enter는 Codex 또는 셸로 전달됩니다. 출력 검색창을 연 채로 터미널을 클릭하면 입력을 재개할 수 있습니다. ⌘ + F 또는 Ctrl + F로 기존 검색어로 돌아갑니다. 검색창이나 대화상자가 열려 있으면 Esc로 해당 창을 닫습니다. Codex 질문은 **메인** 그룹의 터미널 탭에서 답변합니다.
 
 ## 데이터 이전과 동작 차이
 
@@ -68,8 +70,8 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 
 | 대상 | 빌드 명령 | 설치 파일 |
 | --- | --- | --- |
-| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.19.12-win-x64.exe` |
-| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.19.12-mac-arm64.dmg` |
+| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.20.0-win-x64.exe` |
+| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.20.0-mac-arm64.dmg` |
 
 Windows 빌드는 MSVC와 NSIS를 사용합니다. 설치 폴더는 `%LOCALAPPDATA%\Programs\Lite IDE Native`이며 기존 Electron 설치 폴더를 유지합니다. macOS에서 Windows로 교차 빌드하려면 `mingw-w64`, `makensis`, Rust의 `x86_64-pc-windows-gnu` 대상이 필요합니다.
 
@@ -79,6 +81,6 @@ macOS 설치 파일은 Apple Silicon 전용입니다. 앱은 임시 서명을 �
 
 ## 검증
 
-`npm run test:ui`는 창을 숨긴 상태에서 실제 PTY로 한글 조합과 물음표·느낌표 입력, 응답이 지연되는 동안 문장 중간에 한글과 기호 삽입 및 좌우 이동, 질문 응답 키의 순서, 설정·빠른 이동·새 작업·검색·변경 패널 단축키, 재연결 중 화면과 여러 저장소 탭, 긴 파일명의 탭 닫기와 복귀, 연속 출력 및 중단을 검사합니다. 실제 모델에 요청을 보내지 않습니다. `npm run test:codex`는 로그인한 Codex의 읽기 전용 조회와 프록시 인증을, `npm run test:browser`는 Chrome과 Playwright MCP 연결을 검사합니다. [네이티브 검증 안내](native/README.md)에 Rust 통합 검사와 자원 측정 절차가 있습니다.
+`npm run test:ui`는 창을 숨긴 상태에서 실제 PTY로 한글 조합과 물음표·느낌표 입력, 응답이 지연되는 동안 문장 중간에 한글과 기호 삽입 및 좌우 이동, 검색·탭·창 전환 후 터미널 입력 복귀, 질문 응답 키의 순서, 설정·빠른 이동·새 작업·검색·변경 패널 단축키, 재연결 중 화면과 여러 저장소 탭, 긴 파일명의 탭 닫기와 복귀, 연속 출력 및 중단을 검사합니다. 실제 모델에 요청을 보내지 않습니다. `npm run test:codex`는 로그인한 Codex의 읽기 전용 조회와 프록시 인증을, `npm run test:browser`는 Chrome과 Playwright MCP 연결을 검사합니다. [네이티브 검증 안내](native/README.md)에 Rust 통합 검사와 자원 측정 절차가 있습니다.
 
 기존 코드까지 검사하려면 `npm ci` 후 `npm run typecheck`, `npm test`, `npm run build`, `npm run test:ui`, `npm run test:ui -- --electron`을 실행합니다.

@@ -579,10 +579,9 @@ impl Workspace {
 
                 ui.label(muted("Rust · egui"));
                 if ui.button("GitHub 저장소 열기").clicked()
-                    && let Err(err) = crate::desktop::open(
+                    && let Err(err) = crate::desktop::open_link(
                         Path::new("."),
                         "https://github.com/jackrevol/lite-ide",
-                        false,
                     )
                 {
                     self.tools.message = err.to_string();
@@ -902,7 +901,10 @@ impl TreeState {
             if direction != 0 {
                 input.request_focus();
             }
-            term.search(find, input.changed(), direction);
+            // 터미널 입력으로 출력이 바뀌어도 검색 위치로 다시 스크롤하지 않습니다.
+            if input.has_focus() || input.changed() || direction != 0 {
+                term.search(find, input.changed(), direction);
+            }
             let label = if find.query.is_empty() {
                 "검색어 입력".to_owned()
             } else {

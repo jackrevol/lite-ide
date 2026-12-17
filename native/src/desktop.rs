@@ -189,85 +189,161 @@ impl Drop for Awake {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum OpenMode {
+    Default,
+    Reveal,
+    Text,
+}
+
+pub fn is_document(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "md" | "txt"
+            | "pdf"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "json"
+            | "csv"
+            | "xlsx"
+            | "docx"
+            | "pptx"
+            | "rs"
+            | "js"
+            | "ts"
+            | "tsx"
+            | "css"
+            | "java"
+            | "py"
+            | "yaml"
+            | "yml"
+            | "log"
+            | "toml"
+    )
+}
+
+// 변경 목록과 폴더 메뉴는 작업 폴더 범위를 유지합니다.
 pub fn open(root: &Path, target: &str, reveal: bool) -> Result<()> {
-    let mut file = None;
-    let value = if target.starts_with("https://") || target.starts_with("http://") {
+    let path = root.join(target).canonicalize()?;
+    ensure!(
+        path.starts_with(root.canonicalize()?),
+        "작업 폴더 밖의 경로입니다."
+    );
+    let mode = if reveal {
+        OpenMode::Reveal
+    } else {
+        ensure!(
+            path.is_file() && is_document(&path),
+            "지원하지 않는 파일 형식입니다."
+        );
+        OpenMode::Default
+    };
+    launch(crate::git::cli_path(&path)?, mode)
+}
+
+fn check_local(path: &Path) -> Result<()> {
+    let text = crate::git::cli_path(path)?;
+    ensure!(
+        !text.starts_with("//") && !text.starts_with(r"\\") && !text.chars().any(char::is_control),
+        "로컬 파일 링크만 열 수 있습니다."
+    );
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        ensure!(
+            matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+                && !text[2..].contains(':'),
+            "로컬 파일 링크만 열 수 있습니다."
+        );
+    }
+    Ok(())
+}
+
+fn terminal_file(root: &Path, target: &str) -> Result<(std::path::PathBuf, OpenMode)> {
+    ensure!(
+        !target.chars().any(char::is_control),
+        "잘못된 파일 경로입니다."
+    );
+    let path = if target.starts_with("file:") {
+        let url = url::Url::parse(target)?;
+        ensure!(url.host().is_none(), "원격 파일 링크는 열 수 없습니다.");
+        url.to_file_path()
+            .map_err(|_| anyhow::anyhow!("파일 경로 오류"))?
+    } else if let Ok(rest) = Path::new(target).strip_prefix("~") {
+        std::env::home_dir()
+            .ok_or_else(|| anyhow::anyhow!("홈 폴더를 찾을 수 없습니다."))?
+            .join(rest)
+    } else {
+        root.join(target)
+    };
+    check_local(&path)?;
+    ensure!(is_document(&path), "지원하지 않는 파일 형식입니다.");
+    // 심볼릭 링크가 가리키는 실제 파일도 검사한 뒤 그 경로로 엽니다.
+    let path = path.canonicalize()?;
+    check_local(&path)?;
+    ensure!(
+        path.is_file() && is_document(&path),
+        "지원하지 않는 파일 형식입니다."
+    );
+    // 외부 스크립트는 파일 연결 설정에 따라 실행될 수 있으므로 텍스트로 엽니다.
+    let script = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("py"));
+    let mode = if script && !path.starts_with(root.canonicalize()?) {
+        OpenMode::Text
+    } else {
+        OpenMode::Default
+    };
+    Ok((path, mode))
+}
+
+pub fn open_link(root: &Path, target: &str) -> Result<()> {
+    if target.starts_with("https://") || target.starts_with("http://") {
         let url = url::Url::parse(target)?;
         ensure!(
             url.host().is_some() && url.username().is_empty() && url.password().is_none(),
             "링크를 확인해 주세요."
         );
-        url.to_string()
-    } else {
-        let path = if target.starts_with("file:") {
-            let url = url::Url::parse(target)?;
-            ensure!(url.host().is_none(), "원격 파일 링크는 열 수 없습니다.");
-            url.to_file_path()
-                .map_err(|_| anyhow::anyhow!("파일 경로 오류"))?
-        } else {
-            root.join(target)
-        };
-        let p = path.canonicalize()?;
-        ensure!(
-            p.starts_with(root.canonicalize()?),
-            "작업 폴더 밖의 파일은 열 수 없습니다."
-        );
-        if !reveal {
-            let ext = p
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            ensure!(
-                p.is_file()
-                    && matches!(
-                        ext.as_str(),
-                        "md" | "txt"
-                            | "pdf"
-                            | "png"
-                            | "jpg"
-                            | "jpeg"
-                            | "gif"
-                            | "webp"
-                            | "json"
-                            | "csv"
-                            | "xlsx"
-                            | "docx"
-                            | "pptx"
-                            | "rs"
-                            | "js"
-                            | "ts"
-                            | "tsx"
-                            | "css"
-                            | "java"
-                            | "py"
-                            | "yaml"
-                            | "yml"
-                            | "log"
-                            | "toml"
-                    ),
-                "지원하지 않는 파일 형식입니다."
-            );
-        }
-        let value = crate::git::cli_path(&p)?.to_string();
-        file = Some(p);
-        value
-    };
+        return launch(url.as_str(), OpenMode::Default);
+    }
+    let (path, mode) = terminal_file(root, target)?;
+    launch(crate::git::cli_path(&path)?, mode)
+}
+
+fn launch(value: &str, mode: OpenMode) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let mut cmd = command("open");
-        if reveal && file.is_some() {
-            cmd.arg("-R");
+        match mode {
+            OpenMode::Reveal => {
+                cmd.arg("-R");
+            }
+            OpenMode::Text => {
+                cmd.arg("-t");
+            }
+            OpenMode::Default => {}
         }
-        crate::jobs::output(cmd.arg(&value))?;
+        crate::jobs::output(cmd.arg(value))?;
     }
     #[cfg(windows)]
-    {
-        if reveal && file.is_some() {
+    match mode {
+        OpenMode::Reveal => {
             command("explorer.exe")
                 .arg(format!("/select,{value}"))
                 .spawn()?;
-        } else {
+        }
+        OpenMode::Text => {
+            command("notepad.exe").arg(value).spawn()?;
+        }
+        OpenMode::Default => {
             crate::jobs::output(command("powershell.exe").env("LITE_TARGET", value).args([
                 "-NoProfile",
                 "-Command",
@@ -301,4 +377,81 @@ pub fn save_sound(dir: &Path, file: &Path) -> Result<std::path::PathBuf> {
         tmp.persist(&dest)?;
     }
     Ok(dest)
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn terminal_links_can_open_local_documents_outside_the_worktree() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("worktree");
+        fs::create_dir(&root)?;
+        let document = tmp.path().join("회의 자료 #1.PDF");
+        fs::write(&document, b"test")?;
+        let uri = url::Url::from_file_path(&document).unwrap();
+        for link in [
+            document.to_str().unwrap(),
+            "../회의 자료 #1.PDF",
+            uri.as_str(),
+        ] {
+            assert_eq!(
+                terminal_file(&root, link)?,
+                (document.canonicalize()?, OpenMode::Default)
+            );
+        }
+        let script = tmp.path().join("example.js");
+        fs::write(&script, b"test")?;
+        assert_eq!(
+            terminal_file(&root, "../example.js")?,
+            (script.canonicalize()?, OpenMode::Text)
+        );
+        let inside = root.join("local.txt");
+        fs::write(&inside, b"test")?;
+        assert_eq!(
+            terminal_file(&root, "local.txt")?,
+            (inside.canonicalize()?, OpenMode::Default)
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&document, root.join("link.pdf"))?;
+            assert_eq!(
+                terminal_file(&root, "link.pdf")?,
+                (document.canonicalize()?, OpenMode::Default)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_links_reject_remote_targets_executables_and_directories() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("worktree");
+        fs::create_dir(&root)?;
+        fs::create_dir(tmp.path().join("folder.md"))?;
+        let exe = tmp.path().join("test.exe");
+        fs::write(&exe, b"test")?;
+        for link in [
+            "file://server.example/share/report.pdf",
+            "../test.exe",
+            "../folder.md",
+            "../missing.txt",
+            "../a\0b.txt",
+        ] {
+            assert!(terminal_file(&root, link).is_err(), "{link}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(exe, root.join("fake.txt"))?;
+            assert!(terminal_file(&root, "fake.txt").is_err());
+        }
+        #[cfg(windows)]
+        {
+            assert!(check_local(Path::new(r"\\server\share\report.pdf")).is_err());
+            assert!(check_local(Path::new(r"C:\temp\file:stream.txt")).is_err());
+        }
+        Ok(())
+    }
 }

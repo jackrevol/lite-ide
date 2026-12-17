@@ -32,6 +32,7 @@ enum Step {
     Back,
     Ignored(usize),
     Shortcut(usize),
+    Refocus(usize),
     Capture,
     Idle,
     Streaming,
@@ -42,6 +43,7 @@ pub struct Benchmark {
     step: Step,
     commands: Option<Receiver<String>>,
     since: Instant,
+    prepared_packets: u64,
     packets: u64,
 }
 fn key(key: Key, ctrl: bool) -> Event {
@@ -83,6 +85,7 @@ impl Benchmark {
             args,
             commands: None,
             since: Instant::now(),
+            prepared_packets: 0,
             packets: 0,
         })
     }
@@ -121,6 +124,7 @@ impl Benchmark {
         }
         let input = self.commands.as_ref().and_then(|rx| rx.try_recv().ok());
         let term = ws.codex()?;
+        self.prepared_packets = term.packets;
         ensure!(
             !term.text().contains("ANSWER_ERROR"),
             "질문 답변 키가 변경되었습니다. {}",
@@ -257,10 +261,20 @@ impl Benchmark {
                 ctx.request_repaint();
             }
             Step::Confirm if term.text().contains("ANSWER_OK") => {
+                ui.egui_winit
+                    .egui_input_mut()
+                    .events
+                    .push(Event::Ime(egui::ImeEvent::Preedit("ㅎ".into())));
                 click(ui, ws.diff_button.context("변경된 파일이 없습니다.")?);
                 self.step = Step::Diff(0);
             }
             Step::Diff(i) => {
+                if i == 0 {
+                    ui.egui_winit
+                        .egui_input_mut()
+                        .events
+                        .push(Event::Ime(egui::ImeEvent::Disabled));
+                }
                 if i == 12 {
                     ensure!(
                         ws.tab() == Tab::Terminal(Kind::Codex),
@@ -370,6 +384,67 @@ impl Benchmark {
                 raw.modifiers.shift = i == 20;
                 raw.events.extend(event);
             }
+            Step::Refocus(i) => {
+                match i {
+                    0 => ui
+                        .egui_winit
+                        .egui_input_mut()
+                        .events
+                        .push(key(Key::F, true)),
+                    1 => {
+                        ensure!(ctx.wants_keyboard_input(), "검색창 포커스 누락");
+                        ui.egui_winit
+                            .egui_input_mut()
+                            .events
+                            .push(Event::Text("find-only".into()));
+                    }
+                    2 => click(ui, ctx.content_rect().center()),
+                    3 => {
+                        ensure!(
+                            !ctx.wants_keyboard_input(),
+                            "터미널 클릭 후 검색창에 포커스가 남았습니다."
+                        );
+                        ui.egui_winit.egui_input_mut().events.extend([
+                            Event::Text("FOCUS_".into()),
+                            Event::Ime(egui::ImeEvent::Commit("복귀".into())),
+                            Event::Ime(egui::ImeEvent::Preedit("ㅎ".into())),
+                        ]);
+                    }
+                    4 => {
+                        ensure!(term.composing(), "검색 후 터미널 클릭 시 입력 누락");
+                        ui.egui_winit.egui_input_mut().events.extend([
+                            Event::WindowFocused(false),
+                            Event::WindowFocused(true),
+                            key(Key::Enter, false),
+                        ]);
+                        self.since = Instant::now();
+                    }
+                    _ => {
+                        ensure!(!term.composing(), "창 전환 후 조합 상태가 남았습니다.");
+                        let output = term.text();
+                        ensure!(
+                            !output.contains("find-only"),
+                            "검색어가 터미널로 전송되었습니다."
+                        );
+                        if !output.contains("codex> FOCUS_복귀\nOK") {
+                            ensure!(
+                                self.since.elapsed() < Duration::from_secs(3),
+                                "검색 후 터미널 클릭 시 입력 누락"
+                            );
+                            return Ok(());
+                        }
+                        ui.egui_winit
+                            .egui_input_mut()
+                            .events
+                            .push(key(Key::Escape, false));
+                    }
+                }
+                self.step = if i < 5 {
+                    Step::Refocus(i + 1)
+                } else {
+                    Step::Capture
+                };
+            }
             Step::Idle if input.as_deref() == Some("start") => {
                 self.packets = term.packets;
                 ui.egui_winit
@@ -406,6 +481,17 @@ impl Benchmark {
     }
     pub fn verify(&mut self, ws: &mut Workspace, ui: &EguiGlow, size: [u32; 2]) -> Result<bool> {
         match self.step {
+            // prepare 이후 같은 프레임의 draw에서 받은 응답도 다음 단계에서 확인합니다.
+            Step::Prompt
+            | Step::Input
+            | Step::Insert
+            | Step::InsertDone
+            | Step::Question
+            | Step::Confirm
+                if ws.codex()?.packets != self.prepared_packets =>
+            {
+                ui.egui_ctx.request_repaint();
+            }
             Step::Composing => self.screenshot(ui, size, "ime")?,
             Step::InsertPreedit => self.screenshot(ui, size, "ime-insert")?,
             Step::InsertSymbol => self.screenshot(ui, size, "ime-symbol")?,
@@ -428,6 +514,10 @@ impl Benchmark {
                 ui.egui_ctx.request_repaint();
             }
             Step::Back => {
+                ensure!(
+                    !ws.codex()?.composing(),
+                    "다른 탭에서 끝난 한글 조합이 터미널에 남았습니다."
+                );
                 ensure!(
                     ws.tab() == Tab::Terminal(Kind::Codex)
                         && ws.codex()?.text().contains("한?글!_INPUT"),
@@ -483,11 +573,13 @@ impl Benchmark {
                 self.step = if i < 41 {
                     Step::Shortcut(i + 1)
                 } else {
-                    Step::Capture
+                    Step::Refocus(0)
                 };
                 ui.egui_ctx.request_repaint();
             }
+            Step::Refocus(_) => ui.egui_ctx.request_repaint_after(Duration::from_millis(20)),
             Step::Capture => {
+                ensure!(ws.search_result().is_none(), "Esc로 터미널 검색 닫기 실패");
                 if let Some(path) = self.args.get(2) {
                     let pixels = ui.painter.read_screen_rgba(size);
                     ensure!(

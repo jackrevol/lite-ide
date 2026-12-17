@@ -169,8 +169,8 @@ impl vt100::Callbacks for Replies {
             let (row, col) = screen.cursor_position();
             if url.is_empty() {
                 if let Some((r, c, target)) = self.2.take()
-                    && row == r
-                    && col > c
+                    && (row, col) > (r, c)
+                    && (r..row).all(|line| screen.row_wrapped(line))
                 {
                     let label = screen.contents_between(r, c, row, col);
                     if self.3.len() >= 128 {
@@ -402,6 +402,12 @@ impl Terminal {
             self.echo.clear();
         }
         self.foreground.store(visible, Ordering::Relaxed);
+    }
+    // 포커스가 이동하면 조합 종료 이벤트는 새 입력란으로 갈 수 있습니다.
+    // 이전 터미널에서는 미확정 글자를 전송하지 않고 키 입력 잠금만 해제합니다.
+    pub fn blur(&mut self) {
+        self.composition.clear();
+        self.echo.clear();
     }
     pub fn receive(&mut self) -> Result<()> {
         if self.closed {
@@ -677,15 +683,13 @@ impl Terminal {
             if let Some(pos) = response.hover_pos() {
                 let (row, col) = point(pos);
                 let screen = self.parser.screen();
-                let line = screen.contents_between(row, 0, row, cols);
-                let before = screen.contents_between(row, 0, row, col);
-                if let Some(target) = find_link(&line, before.len(), &self.parser.callbacks().3) {
+                if let Some(target) = link_at(screen, row, col, &self.parser.callbacks().3) {
                     response
                         .clone()
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(&target);
                     if response.clicked() {
-                        crate::desktop::open(&self.root, &target, false)?;
+                        crate::desktop::open_link(&self.root, &target)?;
                     }
                 }
             }
@@ -1143,6 +1147,22 @@ fn codex_start_screen() -> Result<()> {
     result
 }
 
+fn link_at(screen: &vt100::Screen, row: u16, col: u16, osc: &[(String, String)]) -> Option<String> {
+    // 자동 줄바꿈된 경로만 연결합니다. 명시적으로 개행된 출력은 별도 줄입니다.
+    let (rows, cols) = screen.size();
+    let mut first = row;
+    let mut last = row;
+    while first > 0 && screen.row_wrapped(first - 1) {
+        first -= 1;
+    }
+    while last + 1 < rows.get() && screen.row_wrapped(last) {
+        last += 1;
+    }
+    let line = screen.contents_between(first, 0, last, cols.get());
+    let before = screen.contents_between(first, 0, row, col);
+    find_link(&line, before.len(), osc)
+}
+
 fn find_link(line: &str, offset: usize, osc: &[(String, String)]) -> Option<String> {
     if offset >= line.len() {
         return None;
@@ -1157,24 +1177,33 @@ fn find_link(line: &str, offset: usize, osc: &[(String, String)]) -> Option<Stri
     }
     let left = line.get(..offset)?;
     let right = line.get(offset..)?;
-    let bracket = left
-        .rfind('(')
-        .filter(|&start| !left[start..].contains(')') && right.contains(')'));
-    let candidate = if let Some(start) = bracket {
-        &line[start + 1..offset + right.find(')')?]
-    } else {
-        let start = left.rfind(' ').map_or(0, |i| i + 1);
-        let end = offset + right.find(' ').unwrap_or(right.len());
-        &line[start..end]
-    }
-    .trim_matches(['<', '>', '"', '\'', '`', ',', '(', ')']);
+    let enclosed = [('(', ')'), ('"', '"'), ('\'', '\''), ('`', '`'), ('<', '>')]
+        .into_iter()
+        .find_map(|(open, close)| {
+            let start = left.rfind(open)? + 1;
+            if left[start..].contains(close) || open == close && left.matches(open).count() % 2 == 0
+            {
+                return None;
+            }
+            Some(&line[start..offset + right.find(close)?])
+        });
+    let candidate = enclosed
+        .unwrap_or_else(|| {
+            let start = left.rfind(' ').map_or(0, |i| i + 1);
+            let end = offset + right.find(' ').unwrap_or(right.len());
+            &line[start..end]
+        })
+        .trim_matches(['<', '>', '"', '\'', '`', ',', '(', ')']);
     if ["https://", "http://", "file://"]
         .iter()
         .any(|s| candidate.starts_with(s))
     {
         return Some(candidate.into());
     }
-    let mut target = candidate;
+    let mut target = candidate
+        .rsplit_once("#L")
+        .filter(|(_, line)| line.parse::<u32>().is_ok())
+        .map_or(candidate, |(path, _)| path);
     for _ in 0..2 {
         if let Some((name, n)) = target.rsplit_once(':')
             && n.parse::<u32>().is_ok()
@@ -1182,37 +1211,7 @@ fn find_link(line: &str, offset: usize, osc: &[(String, String)]) -> Option<Stri
             target = name;
         }
     }
-    let ext = Path::new(target)
-        .extension()?
-        .to_str()?
-        .to_ascii_lowercase();
-    matches!(
-        ext.as_str(),
-        "md" | "txt"
-            | "pdf"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "gif"
-            | "webp"
-            | "json"
-            | "csv"
-            | "xlsx"
-            | "docx"
-            | "pptx"
-            | "rs"
-            | "js"
-            | "ts"
-            | "tsx"
-            | "css"
-            | "java"
-            | "py"
-            | "yaml"
-            | "yml"
-            | "log"
-            | "toml"
-    )
-    .then(|| target.into())
+    crate::desktop::is_document(Path::new(target)).then(|| target.into())
 }
 #[cfg(test)]
 #[test]
@@ -1236,4 +1235,26 @@ fn fragmented_osc_and_links() {
         Some("보고서 자료.pdf")
     );
     assert!(find_link("x.exe", 0, &[]).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn external_document_links_survive_wrapping_and_spaces() {
+    let mut parser = vt100::Parser::new(6.try_into().unwrap(), 16.try_into().unwrap(), 0);
+    parser.process("경로 \"../outside/회의 자료.pdf\"\r\n다음 줄".as_bytes());
+    for (row, col) in [(0, 7), (1, 2)] {
+        assert_eq!(
+            link_at(parser.screen(), row, col, &[]).as_deref(),
+            Some("../outside/회의 자료.pdf")
+        );
+    }
+    assert!(link_at(parser.screen(), 2, 2, &[]).is_none());
+    assert_eq!(
+        find_link("~/Documents/code.rs#L23", 5, &[]).as_deref(),
+        Some("~/Documents/code.rs")
+    );
+    assert_eq!(
+        find_link("../code.ts:10:2", 4, &[]).as_deref(),
+        Some("../code.ts")
+    );
 }

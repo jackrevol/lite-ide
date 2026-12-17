@@ -996,7 +996,7 @@ impl Workspace {
                         ui.label(muted("터미널이 종료되었습니다."));
                     }
                     ui.add_enabled_ui(self.dialog.is_none() && !self.tools.open(), |ui| {
-                        if running && state.panel.search.is_none() {
+                        if running {
                             self.keyboard = Some((self.index, kind));
                         }
                         if let Err(err) = term.draw(ui) {
@@ -1047,7 +1047,7 @@ impl Workspace {
         self.poll_create(ctx);
         self.update(ctx);
         self.poll_tools(ctx);
-        self.keyboard = None;
+        let previous_keyboard = self.keyboard.take();
         e::TopBottomPanel::top("title-bar")
             .frame(Frame::new().fill(panel_color))
             .exact_height(43.)
@@ -1118,6 +1118,14 @@ impl Workspace {
         if was_dialog && !self.tools.open() && self.dialog.is_none() {
             ctx.memory_mut(|m| m.stop_text_input());
             ctx.request_repaint();
+        }
+        if previous_keyboard != self.keyboard
+            || ctx.wants_keyboard_input()
+            || self.dialog.is_some()
+            || self.tools.open()
+            || e::Popup::is_any_open(ctx)
+        {
+            self.blur_terminal(previous_keyboard);
         }
         if self.dirty {
             self.persist();

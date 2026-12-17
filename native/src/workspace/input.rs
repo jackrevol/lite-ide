@@ -8,11 +8,13 @@ impl Workspace {
         if self.dialog.is_some() || self.tools.open() || e::Popup::is_any_open(ctx) {
             return;
         }
-        let target = self.keyboard.take().filter(|(index, kind)| {
+        // 검색 표시줄이 열려 있어도 실제 입력란에 포커스가 있을 때만 키를 넘깁니다.
+        let target = self.keyboard.filter(|(index, kind)| {
             *index == self.index
-                && self.trees.get(*index).is_some_and(|tree| {
-                    tree.tab == Tab::Terminal(*kind) && tree.panel.search.is_none()
-                })
+                && self
+                    .trees
+                    .get(*index)
+                    .is_some_and(|tree| tree.tab == Tab::Terminal(*kind))
                 && !ctx.wants_keyboard_input()
         });
         let mut routing = true;
@@ -26,6 +28,11 @@ impl Workspace {
             if !routing {
                 return true;
             }
+            if matches!(event, Event::WindowFocused(false)) {
+                self.blur_terminal(target);
+                composing = false;
+                return true;
+            }
             if let Event::Ime(ime) = event {
                 composing = matches!(ime,e::ImeEvent::Preedit(s) if !s.is_empty());
             }
@@ -36,9 +43,15 @@ impl Workspace {
                 ..
             } = event
                 && !composing
-                && (m.ctrl || m.mac_cmd || m.command)
-                && !m.alt
             {
+                if *key == Key::Escape
+                    && target.is_some_and(|(index, _)| self.trees[index].panel.search.is_some())
+                {
+                    return true;
+                }
+                if !(m.ctrl || m.mac_cmd || m.command) || m.alt {
+                    return self.send_terminal_key(ctx, target, event, raw.modifiers);
+                }
                 match key {
                     Key::Comma => self.open_page(tools::Page::Settings, ctx),
                     Key::K => self.open_page(tools::Page::Jump, ctx),
@@ -56,7 +69,11 @@ impl Workspace {
                     }
                     Key::F if target.is_some() => {
                         let (index, _) = target.unwrap();
-                        self.trees[index].panel.search = Some(Default::default());
+                        self.trees[index]
+                            .panel
+                            .search
+                            .get_or_insert_default()
+                            .focused = false;
                     }
                     _ => return self.send_terminal_key(ctx, target, event, raw.modifiers),
                 }
@@ -66,6 +83,17 @@ impl Workspace {
             self.send_terminal_key(ctx, target, event, raw.modifiers)
         });
     }
+    pub(super) fn blur_terminal(&mut self, target: Option<(usize, Kind)>) {
+        if let Some((index, kind)) = target
+            && let Some(term) = self
+                .trees
+                .get_mut(index)
+                .and_then(|tree| tree.terminals.get_mut(&kind))
+        {
+            term.blur();
+        }
+    }
+
     fn send_terminal_key(
         &mut self,
         ctx: &e::Context,
