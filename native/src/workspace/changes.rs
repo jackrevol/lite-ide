@@ -50,7 +50,12 @@ impl View {
         self.counts.retain(|path, _| repos.contains(path));
     }
 
-    // Only scan inactive repositories on discovery or explicit refresh.
+    pub fn clear_counts(&mut self) {
+        self.pending = None;
+        self.counts.clear();
+    }
+
+    // 선택하지 않은 저장소의 건수는 탐색, 작업 전환, 작업 완료 시에만 갱신합니다.
     pub fn scan_counts(&mut self, ctx: &e::Context, repos: &[PathBuf], active: usize) {
         if repos.len() < 2 {
             return;
@@ -368,8 +373,7 @@ impl Workspace {
                 if icon(ui, Icon::Refresh, "변경 사항 새로고침").clicked()
                     && let Some(state) = self.trees.get_mut(self.index)
                 {
-                    state.scanned = false;
-                    state.refresh(ui.ctx());
+                    state.invalidate_repos();
                     ui.ctx().request_repaint();
                 }
             });

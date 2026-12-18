@@ -184,6 +184,7 @@ impl Workspace {
             &tree.task.startup,
             ctx,
         )?);
+        tree.invalidate_repos();
         Ok(())
     }
     pub(super) fn startup_panel(&mut self, ui: &mut Ui) -> bool {

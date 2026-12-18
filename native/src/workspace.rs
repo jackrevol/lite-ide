@@ -169,8 +169,9 @@ struct TreeState {
     task: Task,
     repos: Vec<PathBuf>,
     repo: usize,
-    scan: Option<mpsc::Receiver<Result<Vec<PathBuf>>>>,
+    scan: Option<jobs::Job<Vec<PathBuf>>>,
     scanned: bool,
+    counts_dirty: bool,
     changes: Option<mpsc::Receiver<Result<Changes>>>,
 
     terminals: HashMap<Kind, Terminal>,
@@ -180,12 +181,13 @@ struct TreeState {
     view: changes::View,
 }
 impl TreeState {
-    fn status(&self, kind: Kind) -> Status {
-        if self
-            .startup
+    fn initializing(&self) -> bool {
+        self.startup
             .as_ref()
             .is_some_and(|job| job.status.is_none())
-        {
+    }
+    fn status(&self, kind: Kind) -> Status {
+        if self.initializing() {
             return Status::Startup;
         }
         if kind != Kind::Codex {
@@ -217,8 +219,16 @@ impl TreeState {
             .map(PathBuf::as_path)
             .unwrap_or(&self.tree.root)
     }
+    fn invalidate_repos(&mut self) {
+        // 초기화 전에 시작한 탐색과 Git 조회 결과는 새 목록에 적용하지 않습니다.
+        self.scan = None;
+        self.scanned = false;
+        self.counts_dirty = false;
+        self.changes = None;
+        self.view.clear_counts();
+    }
     fn refresh(&mut self, ctx: &e::Context) {
-        if self.changes.is_some() {
+        if self.initializing() || self.changes.is_some() {
             return;
         }
         let repo = self.repo_path().to_owned();
@@ -417,6 +427,7 @@ impl Workspace {
                 repo: 0,
                 scan: None,
                 scanned: false,
+                counts_dirty: false,
                 changes: None,
                 tree,
                 sessions: Default::default(),
@@ -443,6 +454,9 @@ impl Workspace {
             .context("Worktree를 찾지 못했습니다.")
     }
     fn select(&mut self, index: usize) -> Result<()> {
+        if self.index != index && self.trees[index].repos.len() > 1 {
+            self.trees[index].counts_dirty = true;
+        }
         self.index = index;
         self.folded.remove(&self.trees[index].tree.project);
         self.dirty = true;
@@ -510,6 +524,22 @@ impl Workspace {
             }
         }
         let state = &mut self.trees[self.index];
+        // Startup 스크립트가 여러 저장소를 순차적으로 복제할 수 있습니다.
+        // 실행 중에는 불완전한 목록을 확정하지 않고 종료 후 선택된 작업만 조회합니다.
+        if state.initializing() {
+            return;
+        }
+        if !state.scanned && state.scan.is_none() {
+            state.refresh(ctx);
+            let root = state.tree.root.clone();
+            state.scan = Some(jobs::Job::run(ctx, move || git::subrepos(&root)));
+        }
+        if state.counts_dirty && state.scanned {
+            state.counts_dirty = false;
+            state.changes = None;
+            state.refresh(ctx);
+            state.view.scan_counts(ctx, &state.repos, state.repo);
+        }
         if self.monitor.enabled && (ctx.input(|i| i.focused) || !state.scanned) {
             if self.last_refresh.elapsed() >= Duration::from_secs(10) {
                 self.last_refresh = Instant::now();
@@ -528,21 +558,10 @@ impl Workspace {
             }
         }
         state.view.poll_counts();
-        if !state.scanned && state.scan.is_none() {
-            let (tx, rx) = mpsc::channel();
-            let root = state.tree.root.clone();
-            let wake = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(git::subrepos(&root));
-                wake.request_repaint();
-            });
-            state.scan = Some(rx);
-        }
-        if let Some(scan) = &state.scan
-            && let Ok(result) = scan.try_recv()
-        {
+        if let Some(result) = state.scan.as_ref().and_then(jobs::Job::poll) {
             state.scan = None;
             state.scanned = true;
+            state.counts_dirty = false;
             match result {
                 Ok(repos) => {
                     let previous = state.repo_path().to_owned();
@@ -734,6 +753,12 @@ impl Workspace {
                         }
                         Ok(bridge::Event::Changed(id, status)) => {
                             if id == tree.task.thread {
+                                if tree.live.is_some_and(Status::active)
+                                    && status.finished()
+                                    && tree.repos.len() > 1
+                                {
+                                    tree.counts_dirty = true;
+                                }
                                 tree.live = Some(status);
                                 if status.finished()
                                     && let Some(term) = tree.terminals.get_mut(&Kind::Codex)
@@ -1266,12 +1291,42 @@ mod tests {
             Event::Bound(main.into(), Status::Waiting, Default::default()),
             Status::Waiting,
         )?;
+        let sub = dir.path().canonicalize()?.join("nested");
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .arg(&sub)
+                .status()?
+                .success()
+        );
+        let tree = &mut ws.trees[0];
+        tree.set_repos(vec![sub.clone()]);
+        tree.scanned = true;
+        tree.view.counts.insert(sub.clone(), 0);
+        fs::write(sub.join("changed.txt"), "change")?;
         check(
             &mut ws,
             Event::Changed(main.into(), Status::Completed),
             Status::Completed,
         )?;
         assert_eq!(ws.trees[0].task.thread, main);
+        assert!(ws.trees[0].counts_dirty);
+        let start = Instant::now();
+        while ws.trees[0].view.counts.get(&sub) != Some(&1) {
+            ws.update(&ctx);
+            assert!(ws.trees[0].scan.is_none());
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(5),
+                "서브레포 변경 건수 갱신 실패"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        check(
+            &mut ws,
+            Event::Changed(main.into(), Status::Idle),
+            Status::Idle,
+        )?;
+        assert!(!ws.trees[0].counts_dirty);
         Ok(())
     }
 

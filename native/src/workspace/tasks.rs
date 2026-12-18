@@ -709,6 +709,120 @@ mod tests {
         assert_eq!(request_text("  ", " "), "");
     }
     #[test]
+    fn new_worktree_discovers_ignored_repos_after_startup() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let project = tmp.path().join("project");
+        fs::create_dir(&project)?;
+        fs::write(project.join(".gitignore"), "libs/\n.ready\n")?;
+        fs::write(project.join(".gitattributes"), "*.sh text eol=lf\n")?;
+        // 첫 화면을 그린 다음에야 스크립트가 저장소를 만들게 합니다.
+        fs::write(
+            project.join("setup.sh"),
+            r#"while [ ! -f .ready ]; do sleep 0.05; done
+for name in api client tools shared; do
+    git init -q -b main "libs/$name"
+    echo "$name" > "libs/$name/new.txt"
+done
+"#,
+        )?;
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "initial",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&project)
+                    .status()?
+                    .success()
+            );
+        }
+        let mut ws = Workspace::new(Some(&project));
+        let ctx = e::Context::default();
+        ws.trees[0].task.startup = "setup.sh".into();
+        ws.begin_creation();
+        let action = ws.dialog.take().unwrap();
+        ws.apply(action, &ctx)?;
+        let wait = |ws: &mut Workspace, done: fn(&Workspace) -> bool| -> Result<()> {
+            let start = Instant::now();
+            while !done(ws) {
+                ws.poll_create(&ctx);
+                ws.update(&ctx);
+                ws.poll_tools(&ctx);
+                anyhow::ensure!(ws.error.is_none(), "{:?}", ws.error);
+                anyhow::ensure!(
+                    start.elapsed() < Duration::from_secs(12),
+                    "저장소 갱신 시간 초과"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        };
+        wait(&mut ws, |w| {
+            w.creating.is_none() && w.trees[w.index].scan.is_none()
+        })?;
+        assert_eq!(ws.index, 1);
+        let root = ws.trees[1].tree.root.clone();
+        assert!(ws.trees[1].task.blocked);
+        assert!(!root.join("libs").exists());
+        fs::write(root.join(".ready"), "")?;
+        wait(&mut ws, |w| !w.trees[1].task.blocked)?;
+        wait(&mut ws, |w| w.trees[1].scanned)?;
+        assert_eq!(ws.trees[1].repos.len(), 5);
+        wait(&mut ws, |w| w.trees[1].view.counts.len() == 5)?;
+        let tree = &mut ws.trees[1];
+        for sub in &tree.repos[1..] {
+            assert_eq!(tree.view.counts[sub], 1);
+        }
+        tree.switch_repo(1);
+        tree.refresh(&ctx);
+        wait(&mut ws, |w| w.trees[1].changes.is_none())?;
+        let tree = &mut ws.trees[1];
+        assert_eq!(tree.repo_path(), root.join("libs/api"));
+        tree.open_file(0)?;
+        assert_eq!(tree.diff.as_ref().unwrap().1.trim(), "api");
+
+        // 재실행 직전의 탐색 결과가 늦게 도착하거나 다른 작업을 보고 있어도
+        // 초기화가 끝난 뒤의 목록에서 선택 경로와 변경 건수를 복구합니다.
+        tree.invalidate_repos();
+        ws.update(&ctx);
+        assert!(ws.trees[1].scan.is_some() || ws.trees[1].scanned);
+        fs::write(root.join("setup.sh"), "git init -q -b main libs/added\n")?;
+        ws.start_script(&ctx)?;
+        assert!(ws.trees[1].scan.is_none());
+        ws.select(0)?;
+        wait(&mut ws, |w| !w.trees[1].task.blocked)?;
+        assert!(!ws.trees[1].scanned);
+        ws.select(1)?;
+        wait(&mut ws, |w| {
+            w.trees[1].scanned && w.trees[1].view.counts.len() == 6
+        })?;
+        assert_eq!(ws.trees[1].repo_path(), root.join("libs/api"));
+        assert_eq!(ws.trees[1].view.counts[&root.join("libs/added")], 0);
+
+        ws.select(0)?;
+        fs::write(root.join("libs/added/changed.txt"), "change")?;
+        ws.select(1)?;
+        wait(&mut ws, |w| {
+            let tree = &w.trees[1];
+            tree.view.counts.get(&tree.tree.root.join("libs/added")) == Some(&1)
+        })?;
+        assert_eq!(ws.trees[1].repo_path(), root.join("libs/api"));
+        Ok(())
+    }
+
+    #[test]
     fn restores_selected_project_and_retains_subrepo_on_refresh() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let data = tmp.path().join("state");
