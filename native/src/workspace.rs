@@ -318,6 +318,7 @@ impl TreeState {
 
 pub struct Workspace {
     keyboard: Option<(usize, Kind)>,
+    terminal_area: e::Rect,
     pub drag_title: bool,
     pub zoom_title: bool,
     folded: std::collections::HashSet<PathBuf>,
@@ -347,6 +348,7 @@ impl Workspace {
         let mut ws = Self {
             clicks: mpsc::channel(),
             keyboard: None,
+            terminal_area: e::Rect::NOTHING,
             drag_title: false,
             zoom_title: false,
             folded: Default::default(),
@@ -1046,8 +1048,10 @@ impl Workspace {
                     ui.add_enabled_ui(self.dialog.is_none() && !self.tools.open(), |ui| {
                         if running {
                             self.keyboard = Some((self.index, kind));
+                            self.terminal_area =
+                                ui.available_rect_before_wrap().intersect(ui.clip_rect());
                         }
-                        if let Err(err) = term.draw(ui) {
+                        if let Err(err) = term.draw(ui, kind) {
                             self.error = Some(err.to_string())
                         }
                     });

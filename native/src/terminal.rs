@@ -226,15 +226,34 @@ impl vt100::Callbacks for Replies {
     }
 }
 
-fn navigation_key(key: Key, m: egui::Modifiers, application: bool) -> Option<String> {
-    if m.mac_cmd
-        && matches!(
-            key,
-            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
-        )
+// Codex의 여러 줄 입력란은 첫 줄에 ›, 이어지는 줄에 빈 여백이 있습니다.
+// 현재 커서와 클릭 위치가 같은 입력란일 때만 클릭을 전달합니다.
+fn in_prompt(screen: &vt100::Screen, row: u16) -> bool {
+    if !screen.alternate_screen()
+        || screen.hide_cursor()
+        || screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None
+        || screen.mouse_protocol_encoding() != vt100::MouseProtocolEncoding::Sgr
     {
-        return None;
+        return false;
     }
+    let cursor = screen.cursor_position().0;
+    for r in (0..=row.max(cursor)).rev() {
+        match screen.cell(r, 0).map(|cell| cell.contents()) {
+            Some("›") => return r <= row.min(cursor),
+            Some("" | " ") => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn navigation_key(key: Key, m: egui::Modifiers, application: bool) -> Option<String> {
+    let key = match key {
+        Key::ArrowLeft if m.mac_cmd => Key::Home,
+        Key::ArrowRight if m.mac_cmd => Key::End,
+        Key::ArrowUp | Key::ArrowDown if m.mac_cmd => return None,
+        _ => key,
+    };
     let modifier = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.ctrl);
     let suffix = match key {
         Key::ArrowUp => "A",
@@ -512,12 +531,12 @@ impl Terminal {
                 self.composition.clear();
                 return Ok(());
             }
-            Event::Ime(ImeEvent::Commit(s)) => {
+            Event::Ime(ImeEvent::Commit(s)) | Event::Text(s) => {
                 self.composition.clear();
                 s.clone()
             }
-            Event::Text(s) => s.clone(),
             Event::Paste(s) => {
+                self.composition.clear();
                 let value = s
                     .replace("\r\n", "\r")
                     .replace('\n', "\r")
@@ -535,7 +554,12 @@ impl Terminal {
                 pressed: true,
                 modifiers: m,
                 ..
-            } if self.composition.is_empty() => {
+            } if self.composition.is_empty()
+                // macOS 입력기가 직접 처리한 방향키는 winit이 전달하지 않습니다.
+                // 앱까지 전달된 이동 명령은 남은 조합 표시 때문에 차단하지 않습니다.
+                || (cfg!(target_os = "macos")
+                    && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End)) =>
+            {
                 if let Some(sequence) = navigation_key(*key, *m, screen.application_cursor()) {
                     sequence
                 } else if m.ctrl
@@ -612,7 +636,7 @@ impl Terminal {
         Ok(())
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui) -> Result<()> {
+    pub fn draw(&mut self, ui: &mut egui::Ui, kind: Kind) -> Result<()> {
         let (area, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let area = area.shrink2(vec2(2., 5.));
@@ -664,6 +688,17 @@ impl Terminal {
                     if response.clicked() {
                         crate::desktop::open_link(&self.root, &target)?;
                     }
+                } else if kind == Kind::Codex
+                    && !self.closed
+                    && response.clicked_by(egui::PointerButton::Primary)
+                    && ui.input(|i| i.modifiers.is_none())
+                    && area.contains(pos)
+                    && in_prompt(screen, row)
+                {
+                    let (x, y) = (col + 1, row + 1);
+                    self.writer
+                        .write_all(format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m").as_bytes())?;
+                    self.echo.move_cursor(screen);
                 }
                 let steps = ui.input(|i| {
                     self.wheel
@@ -909,7 +944,7 @@ mod tests {
                 ..Default::default()
             };
             let frame = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| term.draw(ui).unwrap());
+                egui::CentralPanel::default().show(ctx, |ui| term.draw(ui, Kind::Codex).unwrap());
             });
             let caret = frame.platform_output.ime.unwrap().cursor_rect;
             let suffix = frame.shapes.iter().find_map(|shape| match &shape.shape {
@@ -946,6 +981,67 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn only_plain_clicks_in_the_active_codex_prompt_move_the_cursor() -> Result<()> {
+        use egui::{Modifiers, PointerButton, Pos2, RawInput, pos2};
+        let ctx = egui::Context::default();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "read input"]);
+        let mut term = Terminal::open(&std::env::temp_dir(), cmd, ctx.clone())?;
+        let written = tempfile::NamedTempFile::new()?;
+        term.writer = Box::new(written.reopen()?);
+        let frame = |term: &mut Terminal, kind, events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 200.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| term.draw(ui, kind).unwrap());
+            });
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let click = |pos| {
+            vec![
+                Event::PointerMoved(pos),
+                button(pos, true),
+                button(pos, false),
+            ]
+        };
+        let pos = pos2(100., 100.);
+        frame(&mut term, Kind::Codex, vec![]);
+        term.parser.process(
+            "\x1b[?1049h\x1b[5;1H› 첫 번째 문장입니다\r\n  두 번째 줄\r\n─────\x1b[6;5H".as_bytes(),
+        );
+        frame(&mut term, Kind::Codex, click(pos));
+        term.parser.process(b"\x1b[?1003h\x1b[?1006h");
+        frame(&mut term, Kind::Shell, click(pos));
+        frame(&mut term, Kind::Codex, click(pos2(100., 60.)));
+        frame(&mut term, Kind::Codex, click(pos2(100., 140.)));
+        frame(
+            &mut term,
+            Kind::Codex,
+            vec![Event::PointerMoved(pos), button(pos, true)],
+        );
+        let end = pos2(140., 100.);
+        frame(&mut term, Kind::Codex, vec![Event::PointerMoved(end)]);
+        frame(&mut term, Kind::Codex, vec![button(end, false)]);
+        assert!(term.selection.is_some());
+        assert!(std::fs::read(written.path())?.is_empty());
+        frame(&mut term, Kind::Codex, click(pos));
+        assert_eq!(
+            std::fs::read(written.path())?,
+            b"\x1b[<0;12;5M\x1b[<0;12;5m"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn trackpad_and_wheel_scroll_the_rendered_terminal_once() -> Result<()> {
         use egui::{MouseWheelUnit, Pos2, RawInput};
         let ctx = egui::Context::default();
@@ -966,7 +1062,7 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| term.draw(ui).unwrap());
+                egui::CentralPanel::default().show(ctx, |ui| term.draw(ui, Kind::Codex).unwrap());
             });
             term.parser.screen().scrollback()
         };
@@ -1032,6 +1128,8 @@ mod tests {
             (Key::ArrowDown, egui::Modifiers::NONE, true, "\x1bOB"),
             (Key::ArrowLeft, egui::Modifiers::CTRL, true, "\x1b[1;5D"),
             (Key::ArrowRight, egui::Modifiers::SHIFT, false, "\x1b[1;2C"),
+            (Key::ArrowLeft, egui::Modifiers::MAC_CMD, false, "\x1b[H"),
+            (Key::ArrowRight, egui::Modifiers::MAC_CMD, false, "\x1b[F"),
             (Key::Home, egui::Modifiers::ALT, false, "\x1b[1;3H"),
             (Key::Delete, egui::Modifiers::CTRL, false, "\x1b[3;5~"),
             (Key::F1, egui::Modifiers::NONE, false, "\x1bOP"),

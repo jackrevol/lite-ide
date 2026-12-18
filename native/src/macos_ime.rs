@@ -1,27 +1,78 @@
-use egui::{Event, ImeEvent};
+use egui::{Event, ImeEvent, Key, Modifiers};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEventModifierFlags as Flags, NSEventType};
+use objc2_app_kit::{
+    NSApplication, NSDownArrowFunctionKey, NSEndFunctionKey, NSEventModifierFlags as Flags,
+    NSEventType, NSHomeFunctionKey, NSLeftArrowFunctionKey, NSRightArrowFunctionKey,
+    NSUpArrowFunctionKey,
+};
 
-// macOS에서 한글이 확정되면 winit은 해당 keyDown을 IME가 처리한 것으로 봅니다.
-// 기호가 별도 입력으로도 전달됐는지 같은 AppKit 이벤트 안에서만 확인합니다.
+// 한글 확정에 쓰인 키를 winit이 IME에서 처리한 것으로 보고 생략할 수 있습니다.
+// 같은 AppKit keyDown에서 이미 전달한 기호나 이동 키는 다시 보내지 않습니다.
 #[derive(Default)]
-pub(super) struct Punctuation {
-    pending: Option<(usize, f64, char)>,
+pub(super) struct CommitKeys {
+    pending: Option<(usize, f64, Action)>,
 }
 
-fn current_key() -> Option<(f64, char)> {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Action {
+    Symbol(char),
+    Move(Key, Modifiers),
+}
+
+impl Action {
+    fn delivered(self, event: &Event) -> bool {
+        match self {
+            Self::Symbol(symbol) => matches!(event,
+                Event::Text(text) | Event::Ime(ImeEvent::Commit(text)) if text.contains(symbol)),
+            Self::Move(key, _) => matches!(event,
+                Event::Key { key: got, pressed: true, .. } if *got == key),
+        }
+    }
+}
+
+fn current_key() -> Option<(f64, Action)> {
     let event = NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?;
-    if event.r#type() != NSEventType::KeyDown
-        || event
-            .modifierFlags()
-            .intersects(Flags::Command | Flags::Control | Flags::Option)
-    {
+    if event.r#type() != NSEventType::KeyDown {
         return None;
     }
-    let text = event.characters()?.to_string();
-    let [byte] = text.as_bytes() else { return None };
-    byte.is_ascii_punctuation()
-        .then_some((event.timestamp(), char::from(*byte)))
+    let flags = event.modifierFlags();
+    let action = if let Some(key) = event
+        .charactersIgnoringModifiers()
+        .and_then(|s| s.to_string().chars().next())
+        .and_then(|c| {
+            [
+                (NSLeftArrowFunctionKey, Key::ArrowLeft),
+                (NSRightArrowFunctionKey, Key::ArrowRight),
+                (NSUpArrowFunctionKey, Key::ArrowUp),
+                (NSDownArrowFunctionKey, Key::ArrowDown),
+                (NSHomeFunctionKey, Key::Home),
+                (NSEndFunctionKey, Key::End),
+            ]
+            .into_iter()
+            .find_map(|(code, key)| (code == u32::from(c)).then_some(key))
+        }) {
+        Action::Move(
+            key,
+            Modifiers {
+                shift: flags.contains(Flags::Shift),
+                alt: flags.contains(Flags::Option),
+                ctrl: flags.contains(Flags::Control),
+                mac_cmd: flags.contains(Flags::Command),
+                command: flags.contains(Flags::Command),
+            },
+        )
+    } else {
+        if flags.intersects(Flags::Command | Flags::Control | Flags::Option) {
+            return None;
+        }
+        let text = event.characters()?.to_string();
+        let [byte] = text.as_bytes() else { return None };
+        if !byte.is_ascii_punctuation() {
+            return None;
+        }
+        Action::Symbol(char::from(*byte))
+    };
+    Some((event.timestamp(), action))
 }
 
 fn hangul_commit(event: &Event) -> bool {
@@ -30,35 +81,58 @@ fn hangul_commit(event: &Event) -> bool {
     ))
 }
 
-impl Punctuation {
-    pub(super) fn observe(&mut self, events: &mut [Event], start: usize) {
+impl CommitKeys {
+    pub(super) fn observe(&mut self, events: &mut Vec<Event>, start: usize) {
         if self.pending.is_some() || events[start..].iter().any(hangul_commit) {
             self.update(events, start, current_key());
         }
     }
 
-    pub(super) fn update(&mut self, events: &mut [Event], start: usize, key: Option<(f64, char)>) {
-        if let Some((_, time, symbol)) = self.pending {
-            if key == Some((time, symbol)) && events[start..].iter().any(|event| {
-                matches!(event, Event::Text(text) | Event::Ime(ImeEvent::Commit(text)) if text.contains(symbol))
-            }) {
+    pub(super) fn update(
+        &mut self,
+        events: &mut Vec<Event>,
+        start: usize,
+        key: Option<(f64, Action)>,
+    ) {
+        let added = events.len() - start;
+        if let Some((_, time, action)) = self.pending {
+            if key == Some((time, action)) && events[start..].iter().any(|e| action.delivered(e)) {
                 self.pending = None;
             } else {
                 self.finish(events);
             }
         }
-        if let Some((time, symbol)) = key
-            && let Some(offset) = events[start..].iter().position(hangul_commit)
-        {
-            self.pending = Some((start + offset, time, symbol));
-        }
+        // 이전 이동 키가 삽입되면 새 이벤트의 시작 위치도 한 칸 밀립니다.
+        let start = events.len() - added;
+        self.pending = key.and_then(|(time, action)| {
+            let offset = events[start..].iter().position(hangul_commit)?;
+            if events[start + offset + 1..]
+                .iter()
+                .any(|e| action.delivered(e))
+            {
+                return None;
+            }
+            Some((start + offset, time, action))
+        });
     }
 
-    pub(super) fn finish(&mut self, events: &mut [Event]) {
-        if let Some((index, _, symbol)) = self.pending.take()
+    pub(super) fn finish(&mut self, events: &mut Vec<Event>) {
+        if let Some((index, _, action)) = self.pending.take()
             && let Some(Event::Ime(ImeEvent::Commit(text))) = events.get_mut(index)
         {
-            text.push(symbol);
+            match action {
+                Action::Symbol(symbol) => text.push(symbol),
+                Action::Move(key, modifiers) => events.insert(
+                    index + 1,
+                    Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    },
+                ),
+            }
         }
     }
 }
@@ -74,13 +148,13 @@ mod tests {
     #[test]
     fn commit_keeps_the_symbol_once_and_preserves_repeated_keys() {
         for symbol in ['?', '!', '.', ',', '~', ':', '/', '@'] {
-            let key = Some((1., symbol));
+            let key = Some((1., Action::Symbol(symbol)));
             for extra in [
                 None,
                 Some(commit(&symbol.to_string())),
                 Some(Event::Text(symbol.to_string())),
             ] {
-                let mut fix = Punctuation::default();
+                let mut fix = CommitKeys::default();
                 let mut events = vec![commit("한글"), Event::Ime(ImeEvent::Disabled)];
                 fix.update(&mut events, 0, key);
                 if let Some(event) = extra {
@@ -89,7 +163,7 @@ mod tests {
                 }
                 events.push(Event::Text(symbol.to_string()));
                 let start = events.len() - 1;
-                fix.update(&mut events, start, Some((2., symbol)));
+                fix.update(&mut events, start, Some((2., Action::Symbol(symbol))));
                 fix.finish(&mut events);
                 let text: String = events
                     .iter()
@@ -104,14 +178,50 @@ mod tests {
     }
 
     #[test]
+    fn navigation_after_commit_is_sent_once_per_key_down() {
+        for key in [
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::Home,
+            Key::End,
+        ] {
+            let modifiers = Modifiers::SHIFT;
+            let action = Action::Move(key, modifiers);
+            let movement = Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            for forwarded in [false, true] {
+                let mut fix = CommitKeys::default();
+                let mut events = vec![commit("글")];
+                fix.update(&mut events, 0, Some((1., action)));
+                if forwarded {
+                    events.push(movement.clone());
+                    fix.update(&mut events, 1, Some((1., action)));
+                }
+                let start = events.len();
+                events.push(movement.clone());
+                fix.update(&mut events, start, Some((2., action)));
+                fix.finish(&mut events);
+                assert_eq!(events, [commit("글"), movement.clone(), movement.clone()]);
+            }
+        }
+    }
+
+    #[test]
     fn ignores_complete_commits_and_unrelated_keys() {
         for (text, key) in [
-            ("안녕?", Some((1., '?'))),
-            ("test", Some((1., '?'))),
+            ("안녕?", Some((1., Action::Symbol('?')))),
+            ("test", Some((1., Action::Symbol('?')))),
             ("한", None),
         ] {
-            let mut events = [commit(text)];
-            let mut fix = Punctuation::default();
+            let mut events = vec![commit(text)];
+            let mut fix = CommitKeys::default();
             fix.update(&mut events, 0, key);
             fix.finish(&mut events);
             assert_eq!(events, [commit(text)]);

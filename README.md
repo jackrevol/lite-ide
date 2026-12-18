@@ -46,10 +46,11 @@ npm run test:ui
 | 변경 사항 표시 또는 숨기기 | ⌘ + Shift + B | Ctrl + Shift + B |
 | 터미널 출력 검색 | ⌘ + F | Ctrl + F |
 | 검색 결과 다음 / 이전 | Enter / Shift + Enter | Enter / Shift + Enter |
+| 입력 줄의 처음 / 끝 | ⌘ + ← / → | Home / End |
 | Codex 입력 줄바꿈 | Shift + Enter 또는 Ctrl + Enter | Shift + Enter 또는 Ctrl + Enter |
 | Codex 자동 재연결 실패 후 다시 시도 | Ctrl + R | Ctrl + R |
 
-macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터미널이 활성화된 동안 방향키, Tab, Shift + Tab, Esc, 숫자, 공백, Enter는 Codex 또는 셸로 전달됩니다. 출력 검색창을 연 채로 터미널을 클릭하면 입력을 재개할 수 있습니다. ⌘ + F 또는 Ctrl + F로 기존 검색어로 돌아갑니다. 검색창이나 대화상자가 열려 있으면 Esc로 해당 창을 닫습니다. Codex 질문은 **메인** 그룹의 터미널 탭에서 답변합니다.
+macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터미널이 활성화된 동안 방향키, Tab, Shift + Tab, Esc, 숫자, 공백, Enter는 Codex 또는 셸로 전달됩니다. Codex 입력란을 클릭하면 해당 위치로 커서가 이동합니다. 출력 검색창을 연 채로 터미널을 클릭하면 입력을 재개할 수 있습니다. ⌘ + F 또는 Ctrl + F로 기존 검색어로 돌아갑니다. 검색창이나 대화상자가 열려 있으면 Esc로 해당 창을 닫습니다. Codex 질문은 **메인** 그룹의 터미널 탭에서 답변합니다.
 
 ## 데이터 이전과 동작 차이
 
@@ -70,8 +71,8 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 
 | 대상 | 빌드 명령 | 설치 파일 |
 | --- | --- | --- |
-| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.20.4-win-x64.exe` |
-| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.20.4-mac-arm64.dmg` |
+| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.20.5-win-x64.exe` |
+| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.20.5-mac-arm64.dmg` |
 
 Windows 빌드는 MSVC와 NSIS를 사용합니다. 설치 폴더는 `%LOCALAPPDATA%\Programs\Lite IDE Native`이며 기존 Electron 설치 폴더를 유지합니다. macOS에서 Windows로 교차 빌드하려면 `mingw-w64`, `makensis`, Rust의 `x86_64-pc-windows-gnu` 대상이 필요합니다.
 

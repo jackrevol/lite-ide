@@ -151,9 +151,13 @@ impl Benchmark {
                 #[cfg(target_os = "macos")]
                 {
                     // 한글 확정에 사용된 ? 키를 winit이 별도 문자로 보내지 않은 경우입니다.
-                    let mut punctuation = crate::macos_ime::Punctuation::default();
+                    let mut punctuation = crate::macos_ime::CommitKeys::default();
                     let start = events.len() - 1;
-                    punctuation.update(events, start, Some((1., '?')));
+                    punctuation.update(
+                        events,
+                        start,
+                        Some((1., crate::macos_ime::Action::Symbol('?'))),
+                    );
                     punctuation.finish(events);
                 }
                 #[cfg(not(target_os = "macos"))]
@@ -208,12 +212,26 @@ impl Benchmark {
                 ctx.request_repaint();
             }
             Step::InsertNext => {
-                ui.egui_winit.egui_input_mut().events.extend([
+                let events = &mut ui.egui_winit.egui_input_mut().events;
+                events.extend([
                     Event::Ime(egui::ImeEvent::Disabled),
                     Event::Ime(egui::ImeEvent::Commit("글".into())),
-                    key(Key::ArrowLeft, false),
-                    key(Key::ArrowRight, false),
                 ]);
+                #[cfg(target_os = "macos")]
+                {
+                    use crate::macos_ime::{Action, CommitKeys};
+                    let mut keys = CommitKeys::default();
+                    let start = events.len() - 1;
+                    keys.update(
+                        events,
+                        start,
+                        Some((1., Action::Move(Key::ArrowLeft, Modifiers::NONE))),
+                    );
+                    keys.finish(events);
+                }
+                #[cfg(not(target_os = "macos"))]
+                events.push(key(Key::ArrowLeft, false));
+                events.push(key(Key::ArrowRight, false));
                 self.step = Step::InsertDone;
             }
             Step::InsertDone if term.text().contains("앞한?글뒤") => {
@@ -417,14 +435,18 @@ impl Benchmark {
                             .events
                             .push(Event::Text("find-only".into()));
                     }
-                    2 => click(ui, ctx.content_rect().center()),
+                    2 => {
+                        click(ui, ctx.content_rect().center());
+                        let events = &mut ui.egui_winit.egui_input_mut().events;
+                        events.insert(events.len() - 1, Event::Text("FO".into()));
+                        events.extend([key(Key::ArrowLeft, false), Event::Text("CUS_".into())]);
+                    }
                     3 => {
                         ensure!(
                             !ctx.wants_keyboard_input(),
                             "터미널 클릭 후 검색창에 포커스가 남았습니다."
                         );
                         ui.egui_winit.egui_input_mut().events.extend([
-                            Event::Text("FOCUS_".into()),
                             Event::Ime(egui::ImeEvent::Commit("복귀".into())),
                             Event::Ime(egui::ImeEvent::Preedit("ㅎ".into())),
                         ]);

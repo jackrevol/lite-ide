@@ -4,23 +4,44 @@ use e::{Event, Key};
 // egui는 UI를 그리기 전에 Tab·방향키로 포커스를 옮깁니다.
 // 이전 프레임에서 입력을 받던 PTY에만 전달하고, 창과 메뉴는 직접 입력을 처리합니다.
 impl Workspace {
-    pub fn route_input(&mut self, ctx: &e::Context, raw: &mut e::RawInput) {
+    pub fn route_input(&mut self, ctx: &e::Context, raw: &mut e::RawInput) -> Vec<Event> {
         if self.dialog.is_some() {
             tasks::route_editor_input(ctx, &mut raw.events);
-            return;
+            return vec![];
         }
         if self.tools.open() || e::Popup::is_any_open(ctx) {
-            return;
+            return vec![];
         }
         // 검색 표시줄이 열려 있어도 실제 입력란에 포커스가 있을 때만 키를 넘깁니다.
-        let target = self.keyboard.filter(|(index, kind)| {
+        let visible = self.keyboard.filter(|(index, kind)| {
             *index == self.index
                 && self
                     .trees
                     .get(*index)
                     .is_some_and(|tree| tree.tab == Tab::Terminal(*kind))
-                && !ctx.wants_keyboard_input()
         });
+        // 클릭은 그리는 동안 드래그와 구별됩니다. 같은 묶음에서 클릭 뒤에 온 키가
+        // 클릭 좌표보다 먼저 PTY로 나가지 않도록 뒤쪽 이벤트만 다음 프레임에 처리합니다.
+        let mut after_click = vec![];
+        if matches!(visible, Some((_, Kind::Codex)))
+            && let Some(i) = raw.events.iter().position(|ev| {
+                matches!(ev,
+                Event::PointerButton { pos, button: e::PointerButton::Primary, pressed: false, .. }
+                if self.terminal_area.contains(*pos))
+            })
+            && raw.events[i + 1..].iter().any(|ev| {
+                matches!(
+                    ev,
+                    Event::Key { pressed: true, .. }
+                        | Event::Text(_)
+                        | Event::Ime(_)
+                        | Event::Paste(_)
+                )
+            })
+        {
+            after_click = raw.events.split_off(i + 1);
+        }
+        let mut target = visible.filter(|_| !ctx.wants_keyboard_input());
         let mut routing = true;
         let mut composing = target.is_some_and(|(index, kind)| {
             self.trees[index]
@@ -32,13 +53,33 @@ impl Workspace {
             if !routing {
                 return true;
             }
+            // 검색창에서 터미널로 돌아온 클릭과 그 직후 키가 한 프레임에 들어올 수 있습니다.
+            if let Event::PointerButton {
+                pos,
+                button: e::PointerButton::Primary,
+                pressed: true,
+                ..
+            } = event
+                && visible.is_some()
+                && target.is_none()
+                && self.terminal_area.contains(*pos)
+            {
+                ctx.memory_mut(|m| m.stop_text_input());
+                target = visible;
+                composing = false;
+                return true;
+            }
             if matches!(event, Event::WindowFocused(false)) {
                 self.blur_terminal(target);
                 composing = false;
                 return true;
             }
-            if let Event::Ime(ime) = event {
-                composing = matches!(ime,e::ImeEvent::Preedit(s) if !s.is_empty());
+            match event {
+                Event::Ime(e::ImeEvent::Preedit(s)) => composing = !s.is_empty(),
+                Event::Ime(e::ImeEvent::Commit(_) | e::ImeEvent::Disabled)
+                | Event::Text(_)
+                | Event::Paste(_) => composing = false,
+                _ => {}
             }
             if let Event::Key {
                 key,
@@ -86,6 +127,7 @@ impl Workspace {
             }
             self.send_terminal_key(ctx, target, event, raw.modifiers)
         });
+        after_click
     }
     pub(super) fn blur_terminal(&mut self, target: Option<(usize, Kind)>) {
         if let Some((index, kind)) = target
