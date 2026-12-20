@@ -8,7 +8,7 @@ pub(super) struct Sessions {
     child: bool,
     pending: Option<Job<Transcript>>,
     view: Transcript,
-    text: String,
+    drafts: HashMap<String, String>,
     last: Option<Instant>,
     error: String,
     recent: [Option<String>; 2],
@@ -35,7 +35,6 @@ impl Sessions {
         self.child = child;
         self.selected = Some(id);
         self.view = Default::default();
-        self.text.clear();
         self.error.clear();
         self.request(ctx, path.to_owned(), Action::Read);
     }
@@ -95,17 +94,18 @@ impl Sessions {
         }
         if self.child {
             ui.horizontal(|ui| {
-                ui.add(
-                    e::TextEdit::singleline(&mut self.text).hint_text("서브에이전트에게 추가 지시"),
-                );
+                let draft = self.drafts.entry(id.clone()).or_default();
+                editor::line(ui, ("agent-draft", &id), draft, |edit| {
+                    edit.hint_text("서브에이전트에게 추가 지시")
+                });
                 if ui
                     .add_enabled(
-                        self.pending.is_none() && !running && !self.text.trim().is_empty(),
+                        self.pending.is_none() && !running && !draft.trim().is_empty(),
                         e::Button::new("보내기"),
                     )
                     .clicked()
                 {
-                    let msg = std::mem::take(&mut self.text);
+                    let msg = std::mem::take(draft);
                     self.request(ui.ctx(), path.to_owned(), Action::Send(msg));
                 }
             });
@@ -542,6 +542,69 @@ impl TreeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_drafts_keep_the_last_syllable_when_switching_while_typing() {
+        use e::{Event, ImeEvent};
+        let mut ws = Workspace::new(None);
+        let ctx = e::Context::default();
+        let mut sessions = Sessions {
+            child: true,
+            selected: Some("a".into()),
+            ..Default::default()
+        };
+        let mut frame = |sessions: &mut Sessions, events| {
+            let mut raw = e::RawInput {
+                events,
+                ..Default::default()
+            };
+            let deferred = ws.route_input(&ctx, &mut raw);
+            let _ = ctx.run(raw, |ctx| {
+                e::CentralPanel::default().show(ctx, |ui| {
+                    sessions.render(ui, Path::new("."));
+                });
+            });
+            deferred
+        };
+        let click = || {
+            let pos = e::pos2(25., 38.);
+            let mut events = vec![Event::PointerMoved(pos)];
+            for pressed in [true, false] {
+                events.push(Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: e::PointerButton::Primary,
+                    modifiers: e::Modifiers::NONE,
+                });
+            }
+            events
+        };
+        let commit = |s: &str| Event::Ime(ImeEvent::Commit(s.into()));
+        let mark = |s: &str| Event::Ime(ImeEvent::Preedit(s.into()));
+        frame(&mut sessions, vec![]);
+        frame(&mut sessions, click());
+        assert!(ctx.wants_keyboard_input());
+        let mut events = vec![commit("첫 "), mark("글")];
+        events.extend(click());
+        events.extend([commit("글"), commit("두 "), mark("번")]);
+        let switch = frame(&mut sessions, events);
+        assert_eq!(sessions.drafts["a"], "첫 글");
+        let original = ctx.memory(|m| m.focused()).unwrap();
+        sessions.back();
+        sessions.selected = Some("b".into());
+        let typing = frame(&mut sessions, switch);
+        // 두 번째 입력란이 처음 그려지고 나서 포커스를 받습니다.
+        frame(&mut sessions, click());
+        frame(&mut sessions, typing);
+        assert_eq!(sessions.drafts["b"], "두 번");
+        sessions.back();
+        sessions.selected = Some("a".into());
+        ctx.memory_mut(|m| m.request_focus(original));
+        frame(&mut sessions, vec![mark("자")]);
+        assert_eq!(sessions.drafts["a"], "첫 글자");
+        assert!(sessions.pending.is_none());
+    }
+
     #[test]
     fn subagent_close_stays_in_tab_and_keeps_main_terminal() -> Result<()> {
         let dir = tempfile::tempdir()?;

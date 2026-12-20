@@ -296,10 +296,10 @@ impl Benchmark {
                 ctx.request_repaint();
             }
             Step::Confirm if term.text().contains("ANSWER_OK") => {
-                ui.egui_winit
-                    .egui_input_mut()
-                    .events
-                    .push(Event::Ime(egui::ImeEvent::Preedit("ㅎ".into())));
+                ui.egui_winit.egui_input_mut().events.extend([
+                    Event::Ime(egui::ImeEvent::Commit("탭전".into())),
+                    Event::Ime(egui::ImeEvent::Preedit("환".into())),
+                ]);
                 click(ui, ws.diff_button.context("변경된 파일이 없습니다.")?);
                 self.step = Step::Diff(0);
             }
@@ -440,17 +440,18 @@ impl Benchmark {
             }
             Step::Refocus(i) => {
                 match i {
-                    0 => ui
-                        .egui_winit
-                        .egui_input_mut()
-                        .events
-                        .push(key(Key::F, true)),
+                    0 => ui.egui_winit.egui_input_mut().events.extend([
+                        Event::Ime(egui::ImeEvent::Commit("검".into())),
+                        Event::Ime(egui::ImeEvent::Preedit("색".into())),
+                        key(Key::F, true),
+                    ]),
                     1 => {
                         ensure!(ctx.wants_keyboard_input(), "검색창 포커스 누락");
-                        ui.egui_winit
-                            .egui_input_mut()
-                            .events
-                            .push(Event::Text("find-only".into()));
+                        ui.egui_winit.egui_input_mut().events.extend([
+                            Event::Ime(egui::ImeEvent::Commit("색".into())),
+                            Event::Text("find-only".into()),
+                            Event::Ime(egui::ImeEvent::Preedit("글".into())),
+                        ]);
                     }
                     2 => {
                         click(ui, ctx.content_rect().center());
@@ -464,13 +465,14 @@ impl Benchmark {
                             "터미널 클릭 후 검색창에 포커스가 남았습니다."
                         );
                         ui.egui_winit.egui_input_mut().events.extend([
-                            Event::Ime(egui::ImeEvent::Commit("복귀".into())),
-                            Event::Ime(egui::ImeEvent::Preedit("ㅎ".into())),
+                            Event::Ime(egui::ImeEvent::Commit("복".into())),
+                            Event::Ime(egui::ImeEvent::Preedit("귀".into())),
                         ]);
                     }
                     4 => {
                         ensure!(term.composing(), "검색 후 터미널 클릭 시 입력 누락");
                         ui.egui_winit.egui_input_mut().events.extend([
+                            Event::Ime(egui::ImeEvent::Disabled),
                             Event::WindowFocused(false),
                             Event::WindowFocused(true),
                             key(Key::Enter, false),
@@ -484,10 +486,10 @@ impl Benchmark {
                             !output.contains("find-only"),
                             "검색어가 터미널로 전송되었습니다."
                         );
-                        if !output.contains("codex> FOCUS_복귀\nOK") {
+                        if !output.contains("codex> 탭전환검색FOCUS_복귀\nOK") {
                             ensure!(
                                 self.since.elapsed() < Duration::from_secs(3),
-                                "검색 후 터미널 클릭 시 입력 누락"
+                                "탭·창 전환 후 한글 누락 또는 중복 · {output}"
                             );
                             return Ok(());
                         }

@@ -5,6 +5,7 @@ mod bench;
 mod codex;
 mod desktop;
 mod git;
+mod ime;
 mod jobs;
 #[cfg(target_os = "macos")]
 mod macos_ime;
@@ -172,6 +173,15 @@ impl App {
             focus |= self.workspace.receive(ctx);
             self.workspace.draw(ctx)
         });
+        if std::mem::take(&mut self.workspace.ime.reset) && self.benchmark.is_none() {
+            // 같은 네이티브 창 안에서 입력 대상이 바뀌어도 이전 조합을 이어 쓰지 않습니다.
+            #[cfg(target_os = "macos")]
+            macos_ime::end_composition();
+            if d.ui.egui_winit.allow_ime() {
+                d.window.set_ime_allowed(false);
+                d.window.set_ime_allowed(true);
+            }
+        }
         if !after_click.is_empty() {
             d.ui.egui_winit.egui_input_mut().events.extend(after_click);
             self.next = Some(Instant::now());
@@ -246,7 +256,6 @@ impl ApplicationHandler<Instant> for App {
         let repaint = d.ui.on_window_event(&d.window, &event).repaint;
         #[cfg(target_os = "macos")]
         if matches!(&event, WindowEvent::Ime(winit::event::Ime::Preedit(s, None)) if s.is_empty())
-            && d.ui.egui_ctx.wants_keyboard_input()
             && macos_ime::cancelled_preedit()
             && let Some(end @ egui::Event::Ime(egui::ImeEvent::Disabled)) =
                 d.ui.egui_winit.egui_input_mut().events.get_mut(before)

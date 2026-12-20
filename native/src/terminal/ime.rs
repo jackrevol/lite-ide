@@ -33,10 +33,7 @@ impl Echo {
         if self.before_move.is_some() {
             return;
         }
-        let hangul = commit
-            && text
-                .chars()
-                .any(|ch| matches!(ch, '가'..='힣' | 'ㄱ'..='ㅣ' | '\u{1100}'..='\u{11ff}'));
+        let hangul = commit && text.chars().any(crate::ime::is_hangul);
         if !hangul && self.text.is_empty() {
             return;
         }

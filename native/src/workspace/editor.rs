@@ -12,6 +12,7 @@ struct Composition {
     replaced: String,
     start: usize,
     end: usize,
+    preview: String,
     focus_commit: Option<String>,
 }
 
@@ -28,22 +29,20 @@ pub(super) fn clear(ctx: &Context) {
     });
 }
 
+pub(super) fn focus_key(event: &Event) -> bool {
+    matches!(event, Event::Key { key, pressed: true, modifiers: m, .. }
+        if *key == Key::Tab || ((m.ctrl || m.command || m.mac_cmd) && !m.alt
+            && matches!(key, Key::K | Key::N | Key::Comma)))
+}
+
 // egui가 Esc나 마우스 클릭으로 포커스를 옮기기 전에 기존 입력란의 조합을 마칩니다.
-pub(in crate::workspace) fn route_editor_input(ctx: &Context, events: &mut Vec<Event>) {
-    let Some(id) = ctx.memory(|m| m.focused()) else {
-        return;
-    };
+pub(super) fn route_editor_input(ctx: &Context, events: &mut Vec<Event>) -> Option<String> {
+    let id = ctx.memory(|m| m.focused())?;
     let leaving = events.iter().any(|event| {
         matches!(
             event,
-            Event::PointerButton { pressed: true, .. }
-                | Event::WindowFocused(false)
-                | Event::Key {
-                    key: Key::Tab,
-                    pressed: true,
-                    ..
-                }
-        )
+            Event::PointerButton { pressed: true, .. } | Event::WindowFocused(false)
+        ) || focus_key(event)
     });
     let escape = events.iter().position(|e| {
         matches!(
@@ -56,11 +55,9 @@ pub(in crate::workspace) fn route_editor_input(ctx: &Context, events: &mut Vec<E
         )
     });
     if !leaving && escape.is_none() {
-        return;
+        return None;
     }
-    let Some(mut mark) = ctx.data(|d| d.get_temp::<Composition>(id)) else {
-        return;
-    };
+    let mut mark = ctx.data(|d| d.get_temp::<Composition>(id))?;
     if let Some(index) = escape {
         events[index] = Event::Ime(ImeEvent::Preedit(String::new()));
     } else if leaving {
@@ -78,11 +75,23 @@ pub(in crate::workspace) fn route_editor_input(ctx: &Context, events: &mut Vec<E
             }
             !matches!(event, Event::Ime(_))
         });
-        if let Some(last) = preview {
-            mark.focus_commit.get_or_insert_default().push_str(&last);
+        if mark.focus_commit.is_none() && preview.is_none() {
+            // 세션을 바꾸면 이전 입력란이 다시 그려지지 않을 수 있습니다.
+            // 복귀 후 첫 조합이 이미 남긴 글자를 교체하지 않도록 지금 끝냅니다.
+            ctx.data_mut(|d| d.remove::<Composition>(id));
+            mark.original
+                .cursor
+                .set_char_range(Some(CCursorRange::one(CCursor::new(mark.end))));
+            mark.original.store(ctx, id);
+            return Some(mark.preview);
+        }
+        if let Some(last) = &preview {
+            mark.focus_commit.get_or_insert_default().push_str(last);
         }
         ctx.data_mut(|d| d.insert_temp(id, mark));
+        return preview;
     }
+    None
 }
 
 fn prepare(ctx: &Context, id: Id, text: &mut String) -> Option<(TextEditState, String, usize)> {
@@ -115,7 +124,14 @@ fn prepare(ctx: &Context, id: Id, text: &mut String) -> Option<(TextEditState, S
         return None;
     }
 
-    let mark = ctx.data_mut(|d| d.remove_temp::<Composition>(id));
+    let mark = ctx
+        .data_mut(|d| d.remove_temp::<Composition>(id))
+        .filter(|mark| {
+            text.chars()
+                .skip(mark.start)
+                .take(mark.end - mark.start)
+                .eq(mark.preview.chars())
+        });
     let composing = mark.is_some();
     if let Some(mark) = mark {
         let mut original = mark.original;
@@ -229,6 +245,31 @@ pub(super) fn show(
             .show(ui, |ui| edit.show(ui))
             .inner
     };
+    finish(ui.ctx(), id, text, preview, &output);
+    output
+}
+
+// 설정, 검색, 추가 지시도 작업 입력란과 동일하게 조합을 처리합니다.
+pub(super) fn line(
+    ui: &mut Ui,
+    field: impl std::hash::Hash,
+    text: &mut String,
+    style: impl FnOnce(TextEdit<'_>) -> TextEdit<'_>,
+) -> egui::Response {
+    let id = ui.make_persistent_id(field);
+    let preview = prepare(ui.ctx(), id, text);
+    let output = style(TextEdit::singleline(text).id(id)).show(ui);
+    finish(ui.ctx(), id, text, preview, &output);
+    output.response
+}
+
+fn finish(
+    ctx: &Context,
+    id: Id,
+    text: &str,
+    preview: Option<(TextEditState, String, usize)>,
+    output: &TextEditOutput,
+) {
     if let Some((mut original, replaced, len)) = preview
         && let Some(cursor) = output.cursor_range
     {
@@ -239,7 +280,7 @@ pub(super) fn show(
                 .cursor
                 .set_char_range(Some(CCursorRange::one(CCursor::new(start))));
         }
-        ui.ctx().data_mut(|d| {
+        ctx.data_mut(|d| {
             d.insert_temp(
                 id,
                 Composition {
@@ -247,12 +288,12 @@ pub(super) fn show(
                     replaced,
                     start,
                     end,
+                    preview: text.chars().skip(start).take(len).collect(),
                     focus_commit: None,
                 },
             )
         });
     }
-    output
 }
 
 #[cfg(test)]

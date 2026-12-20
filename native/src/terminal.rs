@@ -319,6 +319,7 @@ pub struct Terminal {
     parser: Parser<Replies>,
     wheel: Wheel,
     composition: String,
+    ime_ended: bool,
     echo: ime::Echo,
     pub answers: Answers,
     pub closed: bool,
@@ -385,6 +386,7 @@ impl Terminal {
             parser,
             wheel: Wheel::default(),
             composition: String::new(),
+            ime_ended: false,
             echo: Default::default(),
             answers: Default::default(),
             closed: false,
@@ -401,11 +403,17 @@ impl Terminal {
         }
         self.foreground.store(visible, Ordering::Relaxed);
     }
-    // 포커스가 이동하면 조합 종료 이벤트는 새 입력란으로 갈 수 있습니다.
-    // 이전 터미널에서는 미확정 글자를 전송하지 않고 키 입력 잠금만 해제합니다.
-    pub fn blur(&mut self) {
-        self.composition.clear();
+    // 화면에만 보이던 한글을 원래 PTY의 현재 삽입 위치에 한 번만 반영합니다.
+    // Enter는 보내지 않으며, 취소된 조합이나 다른 입력기의 후보는 확정하지 않습니다.
+    pub fn blur(&mut self) -> Result<Option<String>> {
         self.echo.clear();
+        self.ime_ended = false;
+        if !self.closed && crate::ime::hangul(&self.composition) {
+            self.writer.write_all(self.composition.as_bytes())?;
+            return Ok(Some(std::mem::take(&mut self.composition)));
+        }
+        self.composition.clear();
+        Ok(None)
     }
     pub fn receive(&mut self) -> Result<()> {
         if self.closed {
@@ -460,7 +468,7 @@ impl Terminal {
         self.parser.screen().contents()
     }
     pub fn composing(&self) -> bool {
-        !self.composition.is_empty()
+        !self.ime_ended && !self.composition.is_empty()
     }
     pub fn route(
         &mut self,
@@ -521,17 +529,32 @@ impl Terminal {
         if self.closed {
             return Ok(());
         }
+        // winit은 확정 문자열 직전에도 Disabled를 보냅니다. 다음 확정 또는
+        // 포커스 이동이 도착할 때까지 조합을 보존하고 방향키 잠금만 풉니다.
+        if !self.composition.is_empty()
+            && (matches!(event, Event::Text(_) | Event::Paste(_))
+                || self.ime_ended && matches!(event, Event::Key { pressed: true, .. }))
+        {
+            self.blur()?;
+        }
         let screen = self.parser.screen();
         let text = match event {
             Event::Ime(ImeEvent::Preedit(s)) => {
+                self.ime_ended = false;
                 self.composition.clone_from(s);
                 return Ok(());
             }
             Event::Ime(ImeEvent::Disabled) => {
-                self.composition.clear();
+                if crate::ime::hangul(&self.composition) {
+                    self.ime_ended = true;
+                } else {
+                    self.composition.clear();
+                }
                 return Ok(());
             }
+            Event::Ime(ImeEvent::Commit(s)) if s.is_empty() => return Ok(()),
             Event::Ime(ImeEvent::Commit(s)) | Event::Text(s) => {
+                self.ime_ended = false;
                 self.composition.clear();
                 s.clone()
             }
@@ -976,6 +999,39 @@ mod tests {
         }
         term.parser.process(b"\x1b[D");
         assert_eq!(render(&mut term), (end - 8., Some(end)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blur_writes_only_uncancelled_hangul_once_without_submitting() -> Result<()> {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "read input"]);
+        let mut term = Terminal::open(&std::env::temp_dir(), cmd, egui::Context::default())?;
+        let written = tempfile::NamedTempFile::new()?;
+        term.writer = Box::new(written.reopen()?);
+        let mark = |s: &str| Event::Ime(ImeEvent::Preedit(s.into()));
+        term.input(&mark("한"))?;
+        term.input(&mark(""))?;
+        assert!(term.blur()?.is_none());
+        for text in ["拼音", "한\r", "글\x1b[D"] {
+            term.input(&mark(text))?;
+            assert!(term.blur()?.is_none());
+        }
+        term.input(&mark("한"))?;
+        term.input(&Event::Ime(ImeEvent::Disabled))?;
+        assert!(std::fs::read(written.path())?.is_empty());
+        term.input(&Event::Ime(ImeEvent::Commit("한".into())))?;
+        assert!(term.blur()?.is_none());
+        term.input(&mark("글"))?;
+        assert_eq!(term.blur()?.as_deref(), Some("글"));
+        assert!(term.blur()?.is_none());
+        term.input(&mark("ㅋ"))?;
+        term.input(&Event::Ime(ImeEvent::Disabled))?;
+        term.input(&Event::Text("!".into()))?;
+        term.input(&mark("끝"))?;
+        term.input(&Event::Paste("붙임".into()))?;
+        assert_eq!(std::fs::read(written.path())?, "한글ㅋ!끝붙임".as_bytes());
         Ok(())
     }
 

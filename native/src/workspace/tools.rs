@@ -624,12 +624,11 @@ impl Workspace {
         ui.separator();
         match self.tools.page {
             Page::Jump => {
-                let search = ui.add(
-                    e::TextEdit::singleline(&mut self.tools.query)
-                        .desired_width(f32::INFINITY)
+                let search = editor::line(ui, "jump", &mut self.tools.query, |edit| {
+                    edit.desired_width(f32::INFINITY)
                         .margin(e::Margin::same(8))
-                        .hint_text("프로젝트 · 작업 · 브랜치 검색"),
-                );
+                        .hint_text("프로젝트 · 작업 · 브랜치 검색")
+                });
                 search.request_focus();
                 let query = self.tools.query.to_lowercase();
                 let mut index = None;
@@ -658,13 +657,11 @@ impl Workspace {
             Page::Project => {
                 ui.label(muted("저장소를 복제하여 프로젝트로 엽니다."));
                 ui.label("저장소 URL");
-                if ui
-                    .add(
-                        e::TextEdit::singleline(&mut self.tools.url)
-                            .hint_text("https://github.com/owner/repository.git")
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
+                if editor::line(ui, "clone-url", &mut self.tools.url, |edit| {
+                    edit.hint_text("https://github.com/owner/repository.git")
+                        .desired_width(f32::INFINITY)
+                })
+                .changed()
                 {
                     self.tools.name = self
                         .tools
@@ -677,7 +674,9 @@ impl Workspace {
                         .into();
                 }
                 ui.label("프로젝트 폴더 이름");
-                ui.add(e::TextEdit::singleline(&mut self.tools.name).desired_width(f32::INFINITY));
+                editor::line(ui, "clone-name", &mut self.tools.name, |edit| {
+                    edit.desired_width(f32::INFINITY)
+                });
                 ui.label("저장 위치");
                 if ui.button(self.tools.parent.display().to_string()).clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_folder()
@@ -881,12 +880,10 @@ impl TreeState {
         let close = bar(ui, 38., |ui| {
             chrome::compact(ui);
             ui.add_space(10.);
-            let input = ui.add(
-                e::TextEdit::singleline(&mut find.query)
-                    .id(ui.id().with("term-search"))
-                    .desired_width((ui.available_width() - 174.).max(40.))
-                    .hint_text("터미널에서 찾기"),
-            );
+            let width = (ui.available_width() - 174.).max(40.);
+            let input = editor::line(ui, "term-search", &mut find.query, |edit| {
+                edit.desired_width(width).hint_text("터미널에서 찾기")
+            });
             if !find.focused {
                 input.request_focus();
                 find.focused = true;

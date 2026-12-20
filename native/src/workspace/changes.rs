@@ -316,12 +316,9 @@ fn search(ui: &mut Ui, query: &mut String, hint: &str) -> bool {
                         ui.set_min_width(ui.available_width());
                         place_icon(ui, Icon::Search);
                         let width = ui.available_width() - 29.;
-                        let input = ui.add(
-                            e::TextEdit::singleline(query)
-                                .frame(false)
-                                .hint_text(hint)
-                                .desired_width(width),
-                        );
+                        let input = editor::line(ui, ("file-search", hint), query, |edit| {
+                            edit.frame(false).hint_text(hint).desired_width(width)
+                        });
                         changed = input.changed();
                         if !query.is_empty()
                             && (input.lost_focus() && ui.input(|i| i.key_pressed(e::Key::Escape))

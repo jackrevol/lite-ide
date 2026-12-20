@@ -1,8 +1,6 @@
-mod editor;
 use super::*;
 use crate::storage::{self, State, Task};
 use crate::terminal::launch_codex;
-pub(super) use editor::route_editor_input;
 use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -153,14 +151,12 @@ pub(super) fn advanced(ui: &mut Ui, task: &mut Task, report: &crate::codex::Repo
     }
     if project {
         ui.label("기본 기준 브랜치");
-        ui.add(
-            e::TextEdit::singleline(&mut task.base)
-                .hint_text("HEAD")
-                .desired_width(f32::INFINITY),
-        );
+        editor::line(ui, "default-base", &mut task.base, |edit| {
+            edit.hint_text("HEAD").desired_width(f32::INFINITY)
+        });
     }
     ui.label("Startup 스크립트 상대 경로");
-    ui.text_edit_singleline(&mut task.startup);
+    editor::line(ui, "startup", &mut task.startup, |edit| edit);
     ui.checkbox(&mut task.manual, "자동 초기화 끄기");
     if ui.button("기본 설정으로 초기화").clicked() {
         task.model.clear();
@@ -619,11 +615,11 @@ impl Workspace {
                                 advanced(ui, task, &self.monitor.report, false);
                                 ui.horizontal(|ui| {
                                     ui.label("새 브랜치");
-                                    ui.text_edit_singleline(branch);
+                                    editor::line(ui, "branch", branch, |edit| edit);
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label("기준 브랜치 또는 커밋");
-                                    ui.text_edit_singleline(base);
+                                    editor::line(ui, "base", base, |edit| edit);
                                     ui.menu_button("목록", |ui| {
                                         e::ScrollArea::vertical().max_height(230.).show(ui, |ui| {
                                             for name in &self.tools.branches {

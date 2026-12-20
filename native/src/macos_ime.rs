@@ -43,6 +43,14 @@ pub(super) fn cancelled_preedit() -> bool {
     event.r#type() == NSEventType::KeyDown && matches!(event.keyCode(), 0x33 | 0x35 | 0x75)
 }
 
+pub(super) fn end_composition() {
+    if let Some(marker) = MainThreadMarker::new()
+        && let Some(context) = objc2_app_kit::NSTextInputContext::currentInputContext(marker)
+    {
+        context.discardMarkedText();
+    }
+}
+
 fn current_key() -> Option<(f64, Action)> {
     let event = NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?;
     if event.r#type() != NSEventType::KeyDown {
@@ -89,9 +97,8 @@ fn current_key() -> Option<(f64, Action)> {
 }
 
 fn hangul_commit(event: &Event) -> bool {
-    matches!(event, Event::Ime(ImeEvent::Commit(text)) if matches!(
-        text.chars().next_back(), Some('가'..='힣' | 'ㄱ'..='ㅣ' | '\u{1100}'..='\u{11ff}')
-    ))
+    matches!(event, Event::Ime(ImeEvent::Commit(text))
+        if text.chars().next_back().is_some_and(crate::ime::is_hangul))
 }
 
 impl CommitKeys {

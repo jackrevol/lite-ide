@@ -2,6 +2,7 @@ mod changes;
 mod chrome;
 mod deletion;
 mod diff;
+mod editor;
 mod input;
 mod quota;
 mod repos;
@@ -322,6 +323,7 @@ impl TreeState {
 }
 
 pub struct Workspace {
+    pub(crate) ime: crate::ime::Handoff,
     keyboard: Option<(usize, Kind)>,
     terminal_area: e::Rect,
     pub drag_title: bool,
@@ -352,6 +354,7 @@ impl Workspace {
     pub fn new(path: Option<&Path>) -> Self {
         let mut ws = Self {
             clicks: mpsc::channel(),
+            ime: Default::default(),
             keyboard: None,
             terminal_area: e::Rect::NOTHING,
             drag_title: false,
@@ -1374,25 +1377,73 @@ mod tests {
         {
             let mut ws = Workspace::new(Some(&linked));
             assert_eq!(ws.index, 1);
-            let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
-            cmd.args(["-c", "read input; echo received=$input"]);
-            ws.start(Kind::Shell, cmd, &e::Context::default())?;
-            ws.trees[1]
-                .terminals
-                .get_mut(&Kind::Shell)
-                .unwrap()
-                .input(&e::Event::Text("before".into()))?;
+            let ctx = e::Context::default();
+            style(&ctx);
+            for (index, kind) in [(0, Kind::Codex), (1, Kind::Shell)] {
+                ws.select(index)?;
+                let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
+                cmd.args(["-c", "read input; echo received=$input"]);
+                ws.start(kind, cmd, &ctx)?;
+            }
+            let frame = |ws: &mut Workspace, events| {
+                let mut input = e::RawInput {
+                    screen_rect: Some(e::Rect::from_min_size(e::Pos2::ZERO, vec2(1150., 700.))),
+                    events,
+                    ..Default::default()
+                };
+                assert!(ws.route_input(&ctx, &mut input).is_empty());
+                let _ = ctx.run(input, |ctx| ws.draw(ctx));
+            };
+            use e::{Event, ImeEvent};
+            let preedit = |s: &str| Event::Ime(ImeEvent::Preedit(s.into()));
+            let commit = |s: &str| Event::Ime(ImeEvent::Commit(s.into()));
+            frame(&mut ws, vec![]);
+            frame(&mut ws, vec![commit("셸-"), preedit("한")]);
             ws.select(0)?;
+            frame(&mut ws, vec![]);
             assert!(ws.tab() == Tab::Terminal(Kind::Codex));
+            // 이전 입력기의 확정은 두 번째 터미널로 새지 않아야 합니다.
+            frame(
+                &mut ws,
+                vec![
+                    Event::Ime(ImeEvent::Disabled),
+                    commit("한"),
+                    commit("코덱스-"),
+                    preedit("글"),
+                ],
+            );
+            frame(&mut ws, vec![Event::Ime(ImeEvent::Disabled)]);
             ws.select(1)?;
+            frame(&mut ws, vec![]);
             assert!(ws.tab() == Tab::Terminal(Kind::Shell));
-            let term = ws.trees[1].terminals.get_mut(&Kind::Shell).unwrap();
-            term.input(&e::Event::Text("-after\r".into()))?;
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !term.text().contains("received=before-after") {
-                term.receive()?;
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(10));
+            frame(
+                &mut ws,
+                vec![
+                    commit("글"),
+                    preedit("한"),
+                    commit("한"),
+                    Event::Text("-after\r".into()),
+                ],
+            );
+            ws.select(0)?;
+            frame(&mut ws, vec![]);
+            frame(&mut ws, vec![Event::Text("-after\r".into())]);
+            for (index, kind, expected) in [
+                (1, Kind::Shell, "received=셸-한한-after"),
+                (0, Kind::Codex, "received=코덱스-글-after"),
+            ] {
+                let term = ws.trees[index].terminals.get_mut(&kind).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !term.text().contains(expected) {
+                    term.receive()?;
+                    assert!(
+                        Instant::now() < deadline
+                            && (!term.closed || term.text().contains(expected)),
+                        "{:?}",
+                        term.text()
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
         }
         fs::remove_dir_all(parent)?;

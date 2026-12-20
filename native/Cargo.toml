@@ -1,6 +1,6 @@
 [package]
 name = "lite-ide-native"
-version = "0.21.0"
+version = "0.21.1"
 edition = "2024"
 publish = false
 
@@ -33,7 +33,7 @@ rusty-leveldb = "4"
 mac-notification-sys = "0.6"
 memmap2 = "0.9"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSTextInputContext"] }
 
 [target."cfg(windows)".dependencies]
 winrt-toast = "0.1"

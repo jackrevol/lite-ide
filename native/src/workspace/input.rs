@@ -1,16 +1,64 @@
 use super::*;
 use e::{Event, Key};
 
+// 입력란이 화면에서 사라지기 전에 같은 프레임에 들어온 마지막 조합을 먼저 반영합니다.
+// 클릭 다음의 입력은 새 포커스가 정해진 직후 처리합니다.
+fn defer_input(events: &mut Vec<Event>, editing: bool) -> Vec<Event> {
+    let mut updated = false;
+    for (i, event) in events.iter().enumerate() {
+        let key = editing && editor::focus_key(event);
+        let lost = matches!(event, Event::WindowFocused(false));
+        if editing
+            && updated
+            && (key || lost || matches!(event, Event::PointerButton { pressed: true, .. }))
+        {
+            return events.split_off(i);
+        }
+        if key
+            || lost
+            || matches!(
+                event,
+                Event::PointerButton {
+                    button: e::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                }
+            )
+        {
+            if events[i + 1..].iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Key { pressed: true, .. }
+                        | Event::Text(_)
+                        | Event::Ime(_)
+                        | Event::Paste(_)
+                )
+            }) {
+                return events.split_off(i + 1);
+            }
+            break;
+        }
+        updated |= matches!(
+            event,
+            Event::Ime(e::ImeEvent::Preedit(_) | e::ImeEvent::Commit(_))
+                | Event::Text(_)
+                | Event::Paste(_)
+        );
+    }
+    vec![]
+}
+
 // egui는 UI를 그리기 전에 Tab·방향키로 포커스를 옮깁니다.
 // 이전 프레임에서 입력을 받던 PTY에만 전달하고, 창과 메뉴는 직접 입력을 처리합니다.
 impl Workspace {
     pub fn route_input(&mut self, ctx: &e::Context, raw: &mut e::RawInput) -> Vec<Event> {
-        if self.dialog.is_some() {
-            tasks::route_editor_input(ctx, &mut raw.events);
-            return vec![];
+        let after_click = defer_input(&mut raw.events, ctx.wants_keyboard_input());
+        raw.events.retain(|event| self.ime.accept(event));
+        if let Some(mark) = editor::route_editor_input(ctx, &mut raw.events) {
+            self.ime.finish(mark);
         }
-        if self.tools.open() || e::Popup::is_any_open(ctx) {
-            return vec![];
+        if self.dialog.is_some() || self.tools.open() || e::Popup::is_any_open(ctx) {
+            return after_click;
         }
         // 검색 표시줄이 열려 있어도 실제 입력란에 포커스가 있을 때만 키를 넘깁니다.
         let visible = self.keyboard.filter(|(index, kind)| {
@@ -20,27 +68,6 @@ impl Workspace {
                     .get(*index)
                     .is_some_and(|tree| tree.tab == Tab::Terminal(*kind))
         });
-        // 클릭은 그리는 동안 드래그와 구별됩니다. 같은 묶음에서 클릭 뒤에 온 키가
-        // 클릭 좌표보다 먼저 PTY로 나가지 않도록 뒤쪽 이벤트만 다음 프레임에 처리합니다.
-        let mut after_click = vec![];
-        if matches!(visible, Some((_, Kind::Codex)))
-            && let Some(i) = raw.events.iter().position(|ev| {
-                matches!(ev,
-                Event::PointerButton { pos, button: e::PointerButton::Primary, pressed: false, .. }
-                if self.terminal_area.contains(*pos))
-            })
-            && raw.events[i + 1..].iter().any(|ev| {
-                matches!(
-                    ev,
-                    Event::Key { pressed: true, .. }
-                        | Event::Text(_)
-                        | Event::Ime(_)
-                        | Event::Paste(_)
-                )
-            })
-        {
-            after_click = raw.events.split_off(i + 1);
-        }
         let mut target = visible.filter(|_| !ctx.wants_keyboard_input());
         let mut routing = true;
         let mut composing = target.is_some_and(|(index, kind)| {
@@ -87,7 +114,10 @@ impl Workspace {
                 modifiers: m,
                 ..
             } = event
-                && !composing
+                && (!composing
+                    || ((m.ctrl || m.mac_cmd || m.command)
+                        && !m.alt
+                        && matches!(key, Key::F | Key::K | Key::N | Key::Comma)))
             {
                 if *key == Key::Escape
                     && target.is_some_and(|(index, _)| self.trees[index].panel.search.is_some())
@@ -136,7 +166,11 @@ impl Workspace {
                 .get_mut(index)
                 .and_then(|tree| tree.terminals.get_mut(&kind))
         {
-            term.blur();
+            match term.blur() {
+                Ok(Some(text)) => self.ime.finish(text),
+                Ok(None) => {}
+                Err(err) => self.error = Some(err.to_string()),
+            }
         }
     }
 
