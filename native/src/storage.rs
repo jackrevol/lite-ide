@@ -24,6 +24,7 @@ pub struct Task {
     pub blocked: bool,
     pub attachment_id: String,
     pub reopen: bool,
+    pub subrepos_checked: bool,
     pub hidden: BTreeMap<String, i64>,
 }
 #[derive(Default, Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -74,6 +75,8 @@ impl Default for Preferences {
 pub struct State {
     pub preferences: Preferences,
     pub projects: Vec<PathBuf>,
+    // 프로젝트별 탭 순서입니다. 각 Worktree의 루트에 상대적인 경로만 저장합니다.
+    pub subrepos: BTreeMap<PathBuf, Vec<PathBuf>>,
     pub selected: PathBuf,
     pub tasks: BTreeMap<PathBuf, Task>,
 }

@@ -409,6 +409,7 @@ impl Workspace {
                 }
                 task.thread = state.task.thread.clone();
                 task.blocked = state.task.blocked;
+                task.subrepos_checked = state.task.subrepos_checked;
                 state.task = task;
             }
             Dialog::Create {
@@ -750,6 +751,9 @@ done
         }
         let mut ws = Workspace::new(Some(&project));
         let ctx = e::Context::default();
+        let order = ["libs/tools", "libs/api", "libs/client", "libs/shared"].map(PathBuf::from);
+        let project = ws.trees[0].tree.project.clone();
+        ws.saved.subrepos.insert(project.clone(), order.to_vec());
         ws.trees[0].task.startup = "setup.sh".into();
         ws.begin_creation();
         let action = ws.dialog.take().unwrap();
@@ -776,10 +780,12 @@ done
         let root = ws.trees[1].tree.root.clone();
         assert!(ws.trees[1].task.blocked);
         assert!(!root.join("libs").exists());
+        assert_eq!(ws.saved.subrepos[&project], order);
         fs::write(root.join(".ready"), "")?;
         wait(&mut ws, |w| !w.trees[1].task.blocked)?;
         wait(&mut ws, |w| w.trees[1].scanned)?;
-        assert_eq!(ws.trees[1].repos.len(), 5);
+        assert_eq!(ws.trees[1].repos[1..], order.map(|p| root.join(p)));
+        ws.move_repo(&root.join("libs/api"), &root.join("libs/tools"));
         wait(&mut ws, |w| w.trees[1].view.counts.len() == 5)?;
         let tree = &mut ws.trees[1];
         for sub in &tree.repos[1..] {
@@ -810,8 +816,12 @@ done
         })?;
         assert_eq!(ws.trees[1].repo_path(), root.join("libs/api"));
         assert_eq!(ws.trees[1].view.counts[&root.join("libs/added")], 0);
-
+        assert_eq!(ws.trees[1].repos[5], root.join("libs/added"));
+        ws.trees[0].invalidate_repos();
         ws.select(0)?;
+        wait(&mut ws, |w| w.trees[0].scanned)?;
+        assert_eq!(ws.trees[0].repos.len(), 1);
+        assert_eq!(ws.saved.subrepos[&project].len(), 5);
         fs::write(root.join("libs/added/changed.txt"), "change")?;
         ws.select(1)?;
         wait(&mut ws, |w| {
@@ -819,6 +829,80 @@ done
             tree.view.counts.get(&tree.tree.root.join("libs/added")) == Some(&1)
         })?;
         assert_eq!(ws.trees[1].repo_path(), root.join("libs/api"));
+        Ok(())
+    }
+
+    #[test]
+    fn subrepo_order_survives_restart_and_manual_discovery() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().canonicalize()?;
+        let data = dir.join("data");
+        let root = dir.join("project");
+        let a = root.join("libs/api");
+        let b = root.join("tools/api");
+        let c = root.join("added");
+        let init = |path: &Path| -> Result<()> {
+            fs::create_dir_all(path)?;
+            assert!(
+                Command::new("git")
+                    .args(["init", "-q", "-b", "main"])
+                    .current_dir(path)
+                    .status()?
+                    .success()
+            );
+            Ok(())
+        };
+        for path in [&root, &a, &b] {
+            init(path)?;
+        }
+        let ctx = e::Context::default();
+        let scan = |ws: &mut Workspace| -> Result<()> {
+            ws.monitor.enabled = false;
+            let start = Instant::now();
+            while !ws.trees[ws.index].scanned
+                || ws.trees[ws.index].changes.is_some()
+                || ws.trees[ws.index].view.counts.len() != ws.trees[ws.index].repos.len()
+            {
+                ws.update(&ctx);
+                anyhow::ensure!(ws.error.is_none(), "{:?}", ws.error);
+                anyhow::ensure!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "서브레포 탐색 시간 초과"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        };
+        let mut ws = Workspace::restore_from(Some(&root), Ok(data.clone()));
+        scan(&mut ws)?;
+        assert_eq!(ws.trees[0].repos, [&root, &a, &b].map(PathBuf::clone));
+        ws.trees[0].switch_repo(1);
+        ws.move_repo(&b, &a);
+        ws.move_repo(&root, &a);
+        ws.move_repo(&b, &root);
+        assert_eq!(ws.trees[0].repo_path(), a);
+        assert_eq!(ws.trees[0].repo, 2);
+        ws.persist();
+        drop(ws);
+        init(&c)?;
+        // 저장된 경로만 확인합니다. 새로 만든 저장소는 명시적으로 갱신할 때 발견합니다.
+        let mut ws = Workspace::restore_from(None, Ok(data.clone()));
+        scan(&mut ws)?;
+        assert_eq!(ws.trees[0].repos, [&root, &b, &a].map(PathBuf::clone));
+        ws.trees[0].invalidate_repos();
+        scan(&mut ws)?;
+        assert_eq!(ws.trees[0].repos, [&root, &b, &a, &c].map(PathBuf::clone));
+        ws.trees[0].switch_repo(2);
+        fs::rename(&a, dir.join("removed"))?;
+        ws.trees[0].invalidate_repos();
+        scan(&mut ws)?;
+        assert_eq!(ws.trees[0].repo_path(), root);
+        ws.persist();
+        let saved = State::load(&data)?;
+        assert_eq!(
+            saved.subrepos[&root],
+            ["tools/api", "added"].map(PathBuf::from)
+        );
         Ok(())
     }
 

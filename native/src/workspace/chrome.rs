@@ -322,6 +322,7 @@ pub(super) fn repo_tab(
     active: bool,
     count: Option<usize>,
     width: f32,
+    sense: Sense,
 ) -> Response {
     let color = if active {
         ui.visuals().text_color()
@@ -334,8 +335,13 @@ pub(super) fn repo_tab(
             .layout_no_wrap(n.to_string(), font.clone(), color)
     });
     let extra = count.as_ref().map_or(0., |n| n.size().x + 9.);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 27.), Sense::click());
-    highlight(ui, rect, false, response.hovered() || active);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 27.), sense);
+    highlight(
+        ui,
+        rect,
+        false,
+        response.hovered() || active || response.dragged(),
+    );
     if active {
         ui.painter().hline(
             rect.shrink(3.).x_range(),

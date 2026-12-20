@@ -12,7 +12,7 @@ struct Composition {
     replaced: String,
     start: usize,
     end: usize,
-    click_commit: Option<String>,
+    focus_commit: Option<String>,
 }
 
 pub(super) fn id(field: &str) -> Id {
@@ -33,9 +33,18 @@ pub(in crate::workspace) fn route_editor_input(ctx: &Context, events: &mut Vec<E
     let Some(id) = ctx.memory(|m| m.focused()) else {
         return;
     };
-    let clicked = events
-        .iter()
-        .any(|e| matches!(e, Event::PointerButton { pressed: true, .. }));
+    let leaving = events.iter().any(|event| {
+        matches!(
+            event,
+            Event::PointerButton { pressed: true, .. }
+                | Event::WindowFocused(false)
+                | Event::Key {
+                    key: Key::Tab,
+                    pressed: true,
+                    ..
+                }
+        )
+    });
     let escape = events.iter().position(|e| {
         matches!(
             e,
@@ -46,7 +55,7 @@ pub(in crate::workspace) fn route_editor_input(ctx: &Context, events: &mut Vec<E
             }
         )
     });
-    if !clicked && escape.is_none() {
+    if !leaving && escape.is_none() {
         return;
     }
     let Some(mut mark) = ctx.data(|d| d.get_temp::<Composition>(id)) else {
@@ -54,20 +63,39 @@ pub(in crate::workspace) fn route_editor_input(ctx: &Context, events: &mut Vec<E
     };
     if let Some(index) = escape {
         events[index] = Event::Ime(ImeEvent::Preedit(String::new()));
-    } else if clicked {
+    } else if leaving {
+        // 마지막 확정과 다음 음절의 조합이 클릭과 함께 들어올 때, 두 글자 모두
+        // 원래 편집 위치에 남기되 조합 중간 단계는 한 번만 반영합니다.
+        let mut preview = None;
         events.retain(|event| {
-            if let Event::Ime(ImeEvent::Commit(s)) = event {
-                mark.click_commit.get_or_insert_default().push_str(s);
+            match event {
+                Event::Ime(ImeEvent::Commit(s)) if !s.is_empty() => {
+                    mark.focus_commit.get_or_insert_default().push_str(s);
+                    preview = None;
+                }
+                Event::Ime(ImeEvent::Preedit(s)) => preview = Some(s.clone()),
+                _ => {}
             }
             !matches!(event, Event::Ime(_))
         });
+        if let Some(last) = preview {
+            mark.focus_commit.get_or_insert_default().push_str(&last);
+        }
         ctx.data_mut(|d| d.insert_temp(id, mark));
     }
 }
 
 fn prepare(ctx: &Context, id: Id, text: &mut String) -> Option<(TextEditState, String, usize)> {
     let focused = ctx.memory(|m| m.has_focus(id));
-    let updating = focused && ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Ime(_))));
+    // Enabled/Disabled는 입력기 상태 알림입니다. 확정이나 새 조합 문자열 없이
+    // 상태만 바뀐 경우 기존 글자를 지우지 않고, 늦게 온 확정도 같은 구간에 적용합니다.
+    let updating = focused
+        && ctx.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(event, Event::Ime(ImeEvent::Preedit(_)))
+                    || matches!(event, Event::Ime(ImeEvent::Commit(s)) if !s.is_empty())
+            })
+        });
     if !updating
         && focused
         && !ctx.input(|i| {
@@ -75,7 +103,8 @@ fn prepare(ctx: &Context, id: Id, text: &mut String) -> Option<(TextEditState, S
                 || i.events.iter().any(|e| {
                     matches!(
                         e,
-                        Event::Text(_)
+                        Event::WindowFocused(false)
+                            | Event::Text(_)
                             | Event::Paste(_)
                             | Event::Cut
                             | Event::Key { pressed: true, .. }
@@ -90,7 +119,7 @@ fn prepare(ctx: &Context, id: Id, text: &mut String) -> Option<(TextEditState, S
     let composing = mark.is_some();
     if let Some(mark) = mark {
         let mut original = mark.original;
-        if let Some(commit) = mark.click_commit {
+        if let Some(commit) = mark.focus_commit {
             text.delete_char_range(mark.start..mark.end);
             let end = mark.start + text.insert_text(&commit, mark.start);
             original
@@ -123,10 +152,7 @@ fn prepare(ctx: &Context, id: Id, text: &mut String) -> Option<(TextEditState, S
         i.events.retain_mut(|event| {
             match event {
                 Event::Ime(ImeEvent::Enabled) => return false,
-                Event::Ime(ImeEvent::Disabled) => {
-                    preview.clear();
-                    return false;
-                }
+                Event::Ime(ImeEvent::Disabled) => return false,
                 Event::Ime(ImeEvent::Preedit(s)) => {
                     preview = std::mem::take(s);
                     return false;
@@ -221,7 +247,7 @@ pub(super) fn show(
                     replaced,
                     start,
                     end,
-                    click_commit: None,
+                    focus_commit: None,
                 },
             )
         });
@@ -289,6 +315,63 @@ mod tests {
     }
 
     #[test]
+    fn leaving_a_field_keeps_its_last_syllable_in_that_field() {
+        for source in 0..3 {
+            for batched in [false, true] {
+                let ctx = Context::default();
+                let ids = ["name", "purpose", "prompt"].map(id);
+                let mut fields = [String::new(), String::new(), String::new()];
+                let mut centers = [egui::Pos2::ZERO; 3];
+                let mut frame = |fields: &mut [String; 3], mut events: Vec<Event>| {
+                    route_editor_input(&ctx, &mut events);
+                    let _ = ctx.run(
+                        RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                for (i, rows) in [1, 2, 5].into_iter().enumerate() {
+                                    centers[i] = show(ui, ids[i], &mut fields[i], rows, "")
+                                        .response
+                                        .rect
+                                        .center();
+                                }
+                            });
+                        },
+                    );
+                    centers
+                };
+                ctx.memory_mut(|m| m.request_focus(ids[source]));
+                frame(&mut fields, vec![]);
+                let next = (source + 1) % 3;
+                let pos = frame(&mut fields, vec![commit("테"), preedit("스")])[next];
+                let mut events = vec![commit("스"), preedit("트")];
+                if !batched {
+                    frame(&mut fields, std::mem::take(&mut events));
+                    frame(&mut fields, vec![Event::Ime(ImeEvent::Disabled)]);
+                }
+                events.push(Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                frame(&mut fields, events);
+                frame(&mut fields, vec![commit("본"), preedit("문")]);
+                assert_eq!(
+                    fields[source], "테스트",
+                    "source={source}, batched={batched}"
+                );
+                assert_eq!(fields[next], "본문");
+            }
+        }
+    }
+
+    #[test]
     fn middle_composition_keeps_suffix_and_processes_same_frame_keys() {
         for rows in [1, 2, 5] {
             for combined in [true, false] {
@@ -330,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn click_commits_at_the_old_caret_and_undo_skips_previews() {
+    fn focus_commits_at_the_old_caret_and_undo_skips_previews() {
         let mut f = Field::new(2);
         f.frame(vec![preedit("ㅎ")]);
         f.frame(vec![preedit("하")]);
@@ -352,6 +435,19 @@ mod tests {
         }
         f.frame(vec![undo]);
         assert_eq!(f.text, "앞뒤");
+    }
+
+    #[test]
+    fn delayed_commit_replaces_the_preview_once() {
+        let mut f = Field::new(1);
+        f.frame(vec![preedit("글")]);
+        f.frame(vec![Event::Ime(ImeEvent::Disabled)]);
+        assert_eq!(f.text, "앞글뒤");
+        f.frame(vec![commit("글"), Event::Ime(ImeEvent::Disabled)]);
+        assert_eq!(f.text, "앞글뒤");
+        f.frame(vec![preedit("ㅎ")]);
+        f.frame(vec![preedit("")]);
+        assert_eq!(f.text, "앞글뒤");
     }
 
     #[test]

@@ -58,6 +58,19 @@ fn key(key: Key, ctrl: bool) -> Event {
         },
     }
 }
+fn drag(ui: &mut EguiGlow, step: usize, from: Pos2, to: Pos2) {
+    let pos = if step == 0 { from } else { to };
+    let events = &mut ui.egui_winit.egui_input_mut().events;
+    events.push(Event::PointerMoved(pos));
+    if step != 1 {
+        events.push(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: step == 0,
+            modifiers: Modifiers::NONE,
+        });
+    }
+}
 fn click(ui: &mut EguiGlow, pos: Pos2) {
     let events = &mut ui.egui_winit.egui_input_mut().events;
     events.push(Event::PointerMoved(pos));
@@ -92,10 +105,14 @@ impl Benchmark {
     pub fn prepare(&mut self, ws: &mut Workspace, ui: &mut EguiGlow) -> Result<()> {
         let ctx = ui.egui_ctx.clone();
         if let Step::Reconnect(i) = self.step {
-            if i == 0 {
-                ws.reconnect_fixture(true);
-            } else if i == 2 || i == 5 {
-                click(ui, egui::pos2(ctx.content_rect().right() - 18., 96.));
+            let point = |x, y| egui::pos2(ctx.content_rect().right() - x, y);
+            match i {
+                0 => ws.reconnect_fixture(true),
+                2 => click(ui, point(18., 96.)),
+                5..=7 => drag(ui, i - 5, point(150., 264.), point(150., 178.)),
+                8 if egui::Popup::is_any_open(&ctx) => click(ui, point(18., 96.)),
+                10..=12 => drag(ui, i - 10, point(137., 96.), point(65., 96.)),
+                _ => {}
             }
             return Ok(());
         }
@@ -545,7 +562,19 @@ impl Benchmark {
                     );
                     self.screenshot(ui, size, "repositories")?;
                 }
-                if i < 6 {
+                if i == 8 {
+                    ensure!(
+                        ws.fixture_first_subrepo().as_deref() == Some("tools"),
+                        "전체 저장소 드래그 실패"
+                    );
+                }
+                if i == 13 {
+                    ensure!(
+                        ws.fixture_first_subrepo().as_deref() == Some("api"),
+                        "서브레포 탭 드래그 실패"
+                    );
+                }
+                if i < 13 {
                     self.step = Step::Reconnect(i + 1);
                 } else {
                     self.screenshot(ui, size, "reconnect")?;

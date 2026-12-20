@@ -184,7 +184,11 @@ impl Workspace {
             &tree.task.startup,
             ctx,
         )?);
+        // 새 작업은 복제가 끝난 뒤 프로젝트 목록을 재사용합니다. 초기화 재실행은
+        // 스크립트에서 새 저장소가 추가될 수 있어 전체를 다시 확인합니다.
+        let rescan = tree.rescan || tree.scanned || tree.task.subrepos_checked;
         tree.invalidate_repos();
+        tree.rescan = rescan;
         Ok(())
     }
     pub(super) fn startup_panel(&mut self, ui: &mut Ui) -> bool {

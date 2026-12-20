@@ -30,6 +30,19 @@ impl Action {
     }
 }
 
+// egui-winit은 빈 조합 문자열과 입력기 비활성화를 모두 Disabled로 전달합니다.
+// 사용자가 조합을 직접 지운 경우에만 명시적인 빈 Preedit로 구분합니다.
+pub(super) fn cancelled_preedit() -> bool {
+    let Some(marker) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(event) = NSApplication::sharedApplication(marker).currentEvent() else {
+        return false;
+    };
+    // macOS 가상 키 코드 Backspace, Escape, Forward Delete
+    event.r#type() == NSEventType::KeyDown && matches!(event.keyCode(), 0x33 | 0x35 | 0x75)
+}
+
 fn current_key() -> Option<(f64, Action)> {
     let event = NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?;
     if event.r#type() != NSEventType::KeyDown {

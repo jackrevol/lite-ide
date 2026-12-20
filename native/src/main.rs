@@ -245,6 +245,15 @@ impl ApplicationHandler<Instant> for App {
             && matches!(&event,WindowEvent::KeyboardInput{event,..} if event.state.is_pressed() && event.physical_key==winit::keyboard::KeyCode::KeyV);
         let repaint = d.ui.on_window_event(&d.window, &event).repaint;
         #[cfg(target_os = "macos")]
+        if matches!(&event, WindowEvent::Ime(winit::event::Ime::Preedit(s, None)) if s.is_empty())
+            && d.ui.egui_ctx.wants_keyboard_input()
+            && macos_ime::cancelled_preedit()
+            && let Some(end @ egui::Event::Ime(egui::ImeEvent::Disabled)) =
+                d.ui.egui_winit.egui_input_mut().events.get_mut(before)
+        {
+            *end = egui::Event::Ime(egui::ImeEvent::Preedit(String::new()));
+        }
+        #[cfg(target_os = "macos")]
         if matches!(event, WindowEvent::Ime(winit::event::Ime::Commit(_)))
             || matches!(&event, WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state.is_pressed())
         {

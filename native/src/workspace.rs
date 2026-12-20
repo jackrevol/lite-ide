@@ -4,6 +4,7 @@ mod deletion;
 mod diff;
 mod input;
 mod quota;
+mod repos;
 mod sidebar;
 use chrome::{Icon, bar, icon, place_icon};
 mod fonts;
@@ -169,7 +170,8 @@ struct TreeState {
     task: Task,
     repos: Vec<PathBuf>,
     repo: usize,
-    scan: Option<jobs::Job<Vec<PathBuf>>>,
+    scan: Option<jobs::Job<repos::Scan>>,
+    rescan: bool,
     scanned: bool,
     counts_dirty: bool,
     changes: Option<mpsc::Receiver<Result<Changes>>>,
@@ -222,13 +224,16 @@ impl TreeState {
     fn invalidate_repos(&mut self) {
         // 초기화 전에 시작한 탐색과 Git 조회 결과는 새 목록에 적용하지 않습니다.
         self.scan = None;
+        self.rescan = true;
         self.scanned = false;
         self.counts_dirty = false;
         self.changes = None;
         self.view.clear_counts();
     }
     fn refresh(&mut self, ctx: &e::Context) {
-        if self.initializing() || self.changes.is_some() {
+        // 탐색 중에는 삭제됐을 수 있는 서브레포에서 Git을 실행하지 않습니다.
+        if self.initializing() || self.changes.is_some() || (self.repo != 0 && self.scan.is_some())
+        {
             return;
         }
         let repo = self.repo_path().to_owned();
@@ -428,6 +433,7 @@ impl Workspace {
                 repos: vec![tree.root.clone()],
                 repo: 0,
                 scan: None,
+                rescan: false,
                 scanned: false,
                 counts_dirty: false,
                 changes: None,
@@ -525,17 +531,11 @@ impl Workspace {
                 session.status = live;
             }
         }
-        let state = &mut self.trees[self.index];
-        // Startup 스크립트가 여러 저장소를 순차적으로 복제할 수 있습니다.
-        // 실행 중에는 불완전한 목록을 확정하지 않고 종료 후 선택된 작업만 조회합니다.
-        if state.initializing() {
+        if self.trees[self.index].initializing() {
             return;
         }
-        if !state.scanned && state.scan.is_none() {
-            state.refresh(ctx);
-            let root = state.tree.root.clone();
-            state.scan = Some(jobs::Job::run(ctx, move || git::subrepos(&root)));
-        }
+        self.start_repo_scan(ctx);
+        let state = &mut self.trees[self.index];
         if state.counts_dirty && state.scanned {
             state.counts_dirty = false;
             state.changes = None;
@@ -564,15 +564,9 @@ impl Workspace {
             state.scan = None;
             state.scanned = true;
             state.counts_dirty = false;
+            state.rescan = false;
             match result {
-                Ok(repos) => {
-                    let previous = state.repo_path().to_owned();
-                    state.set_repos(repos);
-                    state.view.scan_counts(ctx, &state.repos, state.repo);
-                    if previous != state.repo_path() {
-                        state.refresh(ctx);
-                    }
-                }
+                Ok(scan) => self.finish_repo_scan(scan, ctx),
                 Err(err) => self.error = Some(err.to_string()),
             }
         }
@@ -635,13 +629,26 @@ impl Workspace {
                 .map(|name| tree.tree.root.join(name))
                 .to_vec(),
             );
+            self.saved.subrepos.insert(
+                tree.tree.project.clone(),
+                tree.repos
+                    .iter()
+                    .skip(1)
+                    .map(|p| p.strip_prefix(&tree.tree.root).unwrap().to_owned())
+                    .collect(),
+            );
             for (repo, count) in tree.repos.iter().skip(1).zip([3, 12, 0, 1]) {
                 tree.view.counts.insert(repo.clone(), count);
             }
         } else {
+            self.saved.subrepos.remove(&tree.tree.project);
             tree.task.thread.clear();
             tree.set_repos(vec![]);
         }
+    }
+    pub fn fixture_first_subrepo(&self) -> Option<String> {
+        let tree = &self.trees[self.index];
+        tree.repos.get(1).map(|path| file_name(path))
     }
     pub fn fixture(&mut self) {
         self.saved.preferences.light = std::env::var_os("LITE_NATIVE_LIGHT").is_some();

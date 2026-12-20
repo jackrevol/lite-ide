@@ -140,16 +140,81 @@ impl View {
     }
 }
 
-fn repo_tabs(ui: &mut Ui, state: &TreeState) -> usize {
-    let mut selected = state.repo;
+struct DragRepo(PathBuf);
+
+enum RepoAction {
+    Select(usize),
+    Move(PathBuf, PathBuf),
+}
+
+fn repo_sense(index: usize) -> e::Sense {
+    if index == 0 {
+        e::Sense::click()
+    } else {
+        e::Sense::click_and_drag()
+    }
+}
+
+fn repo_drag(
+    ui: &Ui,
+    response: &e::Response,
+    state: &TreeState,
+    index: usize,
+    vertical: bool,
+) -> Option<RepoAction> {
+    if index == 0 || state.repos.len() < 3 {
+        return None;
+    }
+    let path = &state.repos[index];
+    if response.drag_started_by(e::PointerButton::Primary) {
+        response.dnd_set_drag_payload(DragRepo(path.clone()));
+    }
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(e::CursorIcon::Grabbing);
+    }
+    let source = response.dnd_hover_payload::<DragRepo>()?;
+    let from = state.repos.iter().position(|p| *p == source.0)?;
+    if from == index {
+        return None;
+    }
+    let rect = response.rect;
+    let stroke = e::Stroke::new(2_f32, chrome::ACCENT);
+    if vertical {
+        ui.painter().hline(
+            rect.x_range(),
+            if from < index {
+                rect.bottom()
+            } else {
+                rect.top()
+            },
+            stroke,
+        );
+    } else {
+        ui.painter().vline(
+            if from < index {
+                rect.right()
+            } else {
+                rect.left()
+            },
+            rect.y_range(),
+            stroke,
+        );
+    }
+    response
+        .dnd_release_payload::<DragRepo>()
+        .map(|drag| RepoAction::Move(drag.0.clone(), path.clone()))
+}
+
+fn repo_tabs(ui: &mut Ui, state: &TreeState) -> Option<RepoAction> {
+    let mut action = None;
     if state.repos.len() < 2 {
-        return selected;
+        return None;
     }
     bar(ui, 35., |ui| {
         ui.add_space(5.);
         // Keep whole tabs and their hover frames in view, including at the minimum panel width.
         let width = ui.available_width() - 33.;
-        let slots = ((width / 80.) as usize).clamp(2, state.repos.len());
+        let slots = (1 + ((width - 80.) / 68.) as usize).clamp(2, state.repos.len());
         let start = (state.repo + 2)
             .saturating_sub(slots)
             .clamp(1, state.repos.len() + 1 - slots);
@@ -168,15 +233,22 @@ fn repo_tabs(ui: &mut Ui, state: &TreeState) -> usize {
                 state.repo == i,
                 state.view.counts.get(path).copied(),
                 width,
+                repo_sense(i),
             )
             .on_hover_text(path.display().to_string());
-            if tab.clicked() {
-                selected = i;
+            if let Some(drag) = repo_drag(ui, &tab, state, i, false) {
+                action = Some(drag);
+            } else if tab.clicked() {
+                action = Some(RepoAction::Select(i));
             }
         }
         e::Popup::menu(&icon(ui, Icon::Down, "전체 저장소")).show(|ui| {
             chrome::compact(ui);
             ui.set_width(265.);
+            if state.repos.len() > 2 {
+                ui.label(muted("서브레포를 드래그해 순서 변경"));
+                ui.separator();
+            }
             e::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
                 for (i, path) in state.repos.iter().enumerate() {
                     let name = if i == 0 {
@@ -193,10 +265,21 @@ fn repo_tabs(ui: &mut Ui, state: &TreeState) -> usize {
                         .map(|n| n.to_string())
                         .unwrap_or_else(|| "–".into());
                     let (r, row) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 29.), e::Sense::click());
-                    chrome::highlight(ui, r, i == selected, row.hovered());
+                        ui.allocate_exact_size(vec2(ui.available_width(), 29.), repo_sense(i));
+                    chrome::highlight(ui, r, i == state.repo, row.hovered() || row.dragged());
                     let mut label = r;
-                    label.min.x += 11.;
+                    if i > 0 && state.repos.len() > 2 {
+                        for x in [9., 13.] {
+                            for y in [-4., 0., 4.] {
+                                ui.painter().circle_filled(
+                                    r.left_center() + vec2(x, y),
+                                    1.,
+                                    ui.visuals().weak_text_color(),
+                                );
+                            }
+                        }
+                    }
+                    label.min.x += if state.repos.len() > 2 { 23. } else { 11. };
                     label.max.x -= 48.;
                     chrome::text(ui, label, &name, 12., ui.visuals().text_color());
                     ui.painter().text(
@@ -206,15 +289,17 @@ fn repo_tabs(ui: &mut Ui, state: &TreeState) -> usize {
                         e::FontId::proportional(11.5),
                         ui.visuals().weak_text_color(),
                     );
-                    if row.on_hover_text(path.display().to_string()).clicked() {
-                        selected = i;
+                    if let Some(drag) = repo_drag(ui, &row, state, i, true) {
+                        action = Some(drag);
+                    } else if row.on_hover_text(path.display().to_string()).clicked() {
+                        action = Some(RepoAction::Select(i));
                         ui.close();
                     }
                 }
             });
         });
     });
-    selected
+    action
 }
 
 fn search(ui: &mut Ui, query: &mut String, hint: &str) -> bool {
@@ -370,7 +455,12 @@ impl Workspace {
             }
             ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
                 ui.add_space(9.);
-                if icon(ui, Icon::Refresh, "변경 사항 새로고침").clicked()
+                if icon(
+                    ui,
+                    Icon::Refresh,
+                    "변경 사항 새로고침 및 서브레포 다시 탐색",
+                )
+                .clicked()
                     && let Some(state) = self.trees.get_mut(self.index)
                 {
                     state.invalidate_repos();
@@ -388,11 +478,18 @@ impl Workspace {
             bar_outer_margin: 1.,
             ..e::style::ScrollStyle::solid()
         };
-        let repo = repo_tabs(ui, state);
-        if repo != state.repo {
-            state.switch_repo(repo);
-            state.refresh(ui.ctx());
+        match repo_tabs(ui, state) {
+            Some(RepoAction::Select(repo)) if repo != state.repo => {
+                state.switch_repo(repo);
+                state.refresh(ui.ctx());
+            }
+            Some(RepoAction::Move(from, to)) => {
+                self.move_repo(&from, &to);
+                ui.ctx().request_repaint();
+            }
+            _ => {}
         }
+        let state = &mut self.trees[self.index];
         let root = state.repo_path().to_owned();
         ui.push_id(&root, |ui| {
             ui.horizontal(|ui| {

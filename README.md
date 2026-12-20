@@ -36,6 +36,12 @@ npm run test:ui
 
 터미널에서 작업 폴더 밖에 있는 로컬 문서와 이미지도 경로를 클릭해 열 수 있습니다. 절대 경로, `../`, `~/`, `file://` 링크를 지원합니다. 공백이 있는 경로는 `"../회의 자료.pdf"`처럼 따옴표로 감싸세요. 외부 JavaScript와 Python 파일은 텍스트 편집기로 엽니다.
 
+### 서브레포 순서
+
+**변경 사항**에서 서브레포 탭을 다른 탭 위로 드래그하세요. 탭이 다 보이지 않으면 오른쪽 화살표로 **전체 저장소**를 열고 목록에서 끌어 옮기세요. 메인 레포는 첫 번째에 고정됩니다. 프로젝트별 상대경로와 순서는 이 기기에 자동 저장되며 같은 프로젝트의 다른 Worktree와 새 세션에도 적용됩니다.
+
+저장소를 추가하거나 삭제했다면 **변경 사항** 오른쪽의 새로고침을 누르세요. 현재 Worktree를 다시 탐색해 새 저장소를 끝에 추가하며 다른 Worktree에서 사용 중인 저장소의 순서는 유지합니다. 초기화 스크립트 실행 중에는 탐색을 기다립니다.
+
 ## 키보드 조작
 
 | 동작 | macOS | Windows |
@@ -71,8 +77,8 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 
 | 대상 | 빌드 명령 | 설치 파일 |
 | --- | --- | --- |
-| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.20.5-win-x64.exe` |
-| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.20.5-mac-arm64.dmg` |
+| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.21.0-win-x64.exe` |
+| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.21.0-mac-arm64.dmg` |
 
 Windows 빌드는 MSVC와 NSIS를 사용합니다. 설치 폴더는 `%LOCALAPPDATA%\Programs\Lite IDE Native`이며 기존 Electron 설치 폴더를 유지합니다. macOS에서 Windows로 교차 빌드하려면 `mingw-w64`, `makensis`, Rust의 `x86_64-pc-windows-gnu` 대상이 필요합니다.
 

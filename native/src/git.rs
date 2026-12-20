@@ -291,6 +291,13 @@ pub fn remove(tree: &Worktree) -> Result<()> {
     Ok(())
 }
 
+pub fn is_subrepo(child: &Path) -> bool {
+    child.join(".git").exists()
+        && child.canonicalize().as_deref().ok() == Some(child)
+        && git(child, &["rev-parse", "--show-toplevel"])
+            .is_ok_and(|top| Path::new(top.trim()).canonicalize().as_deref().ok() == Some(child))
+}
+
 pub fn subrepos(root: &Path) -> Result<Vec<PathBuf>> {
     let mut result = vec![];
     let mut stack = vec![root.to_owned()];
@@ -315,10 +322,7 @@ pub fn subrepos(root: &Path) -> Result<Vec<PathBuf>> {
                 continue;
             }
             let child = entry.path();
-            if child.join(".git").exists()
-                && let Ok(top) = git(&child, &["rev-parse", "--show-toplevel"])
-                && Path::new(top.trim()).canonicalize().as_deref().ok() == Some(&child)
-            {
+            if is_subrepo(&child) {
                 result.push(child.clone());
             }
             stack.push(child);
