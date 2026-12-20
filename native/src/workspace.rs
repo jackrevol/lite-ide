@@ -20,7 +20,7 @@ use crate::{
 use crate::{attachments, codex::bridge, jobs};
 use crate::{
     codex::{Monitor, Status},
-    storage::{State, Task},
+    storage::{PendingRequest, State, Task},
 };
 use anyhow::{Context, Result};
 use egui::{self as e, Color32 as C, Frame, RichText as Text, Ui, vec2};
@@ -164,7 +164,6 @@ struct TreeState {
     startup: Option<jobs::Startup>,
     preparing: Option<jobs::Job<()>>,
     cli_ready: bool,
-    pending: Option<(String, Vec<PathBuf>)>,
     panel: tools::Panel,
     restore: Option<Restore>,
     resume_error: Option<String>,
@@ -432,6 +431,21 @@ impl Workspace {
             if task.attachment_id.is_empty() {
                 task.attachment_id = attachments::key(&tree.root);
             }
+            // 이전 버전은 초기화 중인 새 작업의 첫 요청을 초안에만 저장했습니다.
+            if tree.root != tree.project
+                && task.blocked
+                && !task.startup.is_empty()
+                && !task.manual
+                && !task.reopen
+                && task.thread.is_empty()
+                && task.pending_request.is_none()
+                && !task.draft.is_empty()
+            {
+                task.pending_request = Some(PendingRequest {
+                    text: task.draft.clone(),
+                    images: vec![],
+                });
+            }
             self.trees.push(TreeState {
                 repos: vec![tree.root.clone()],
                 repo: 0,
@@ -447,7 +461,6 @@ impl Workspace {
                 startup: None,
                 preparing: None,
                 cli_ready: false,
-                pending: None,
                 panel: Default::default(),
                 restore: task.reopen.then_some(Restore::Pending),
                 resume_error: None,
@@ -485,18 +498,18 @@ impl Workspace {
         if s.tree.root != s.tree.project
             && s.terminals.is_empty()
             && !s.task.blocked
-            && s.pending.is_none()
+            && s.task.pending_request.is_none()
             && s.restore.is_none()
             && s.preparing.is_none()
             && self.directory.is_some()
         {
             if s.task.shell {
-                self.launch(Kind::Shell, Launch::New, "", &[], ctx)?;
+                self.launch(Kind::Shell, Launch::New, ctx)?;
             } else if !s.task.thread.is_empty() {
                 s.resume_error = None;
                 s.restore = Some(Restore::Pending);
             } else {
-                s.pending = Some((String::new(), Vec::new()));
+                s.task.pending_request = Some(PendingRequest::default());
             }
         }
         ctx.request_repaint();
@@ -857,7 +870,7 @@ impl Workspace {
                 && s.terminals.is_empty()
                 && s.tab != Tab::Diff
                 && s.restore.is_none()
-                && s.pending.is_none()
+                && s.task.pending_request.is_none()
                 && !s.task.blocked
                 && s.task.thread.is_empty()
                 && s.sessions.items.is_empty()
@@ -893,7 +906,7 @@ impl Workspace {
                 if kind == Kind::Codex
                     && (state.restore.is_some()
                         || state.preparing.is_some()
-                        || state.pending.is_some())
+                        || state.task.pending_request.is_some())
                 {
                     Frame::new()
                         .inner_margin(e::Margin::symmetric(12, 9))
@@ -915,14 +928,16 @@ impl Workspace {
                                 }
                                 if state.preparing.is_none()
                                     && state
-                                        .pending
+                                        .task
+                                        .pending_request
                                         .as_ref()
-                                        .is_some_and(|(text, _)| !text.is_empty())
+                                        .is_some_and(|request| !request.text.is_empty())
                                     && ui.button("첫 요청 전송 취소").clicked()
-                                    && let Some((text, _)) = state.pending.take()
+                                    && let Some(request) = state.task.pending_request.take()
                                 {
-                                    ui.ctx().copy_text(text);
+                                    ui.ctx().copy_text(request.text);
                                     self.error = Some("요청을 클립보드에 복사했습니다.".into());
+                                    self.dirty = true;
                                 }
                             });
                         });
@@ -1068,7 +1083,7 @@ impl Workspace {
                 }
                 if let Some(action) = launch {
                     self.error = self
-                        .launch(kind, action, "", &[], ui.ctx())
+                        .launch(kind, action, ui.ctx())
                         .err()
                         .map(|e| e.to_string());
                     ui.ctx().request_repaint();

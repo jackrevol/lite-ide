@@ -293,14 +293,7 @@ impl Workspace {
             self.monitor.refresh();
         }
     }
-    pub(super) fn launch(
-        &mut self,
-        kind: Kind,
-        action: Launch,
-        prompt: &str,
-        images: &[PathBuf],
-        ctx: &e::Context,
-    ) -> Result<()> {
+    pub(super) fn launch(&mut self, kind: Kind, action: Launch, ctx: &e::Context) -> Result<()> {
         let s = &mut self.trees[self.index];
         let resume = match &action {
             Launch::New => None,
@@ -313,8 +306,9 @@ impl Workspace {
             && !s.cli_ready
         {
             anyhow::ensure!(s.preparing.is_none(), "이미 시작 중입니다.");
-            s.pending = Some((prompt.to_owned(), images.to_vec()));
+            s.task.pending_request.get_or_insert_with(Default::default);
             s.preparing = Some(jobs::Job::run(ctx, crate::update::cli));
+            self.dirty = true;
             return Ok(());
         }
         s.cli_ready = false;
@@ -331,6 +325,13 @@ impl Workspace {
                 !s.task.blocked,
                 "먼저 작업 초기화를 마치거나 건너뛰어 주세요."
             );
+            let (prompt, images) = s
+                .task
+                .pending_request
+                .as_ref()
+                .map_or(("", &[][..]), |request| {
+                    (request.text.as_str(), request.images.as_slice())
+                });
             let mut cmd = launch_codex(&s.tree.root, &s.task, resume, false, prompt, images)?;
             if let Some(dir) = &self.directory {
                 anyhow::ensure!(connected, "Codex 서버에 연결한 뒤 다시 시도해 주세요.");
@@ -349,17 +350,19 @@ impl Workspace {
         };
         self.start(kind, cmd, ctx)?;
         if kind == Kind::Codex {
-            self.trees[self.index].resume_error = None;
-            self.trees[self.index].live = bridge.as_ref().map(|_| Status::Connecting);
-            self.trees[self.index].bridge = bridge;
-            self.trees[self.index].restore = None;
-        }
-        if kind == Kind::Codex && resume.is_none() {
-            if !prompt.is_empty() {
-                self.trees[self.index].task.draft.clear();
+            let s = &mut self.trees[self.index];
+            s.resume_error = None;
+            s.live = bridge.as_ref().map(|_| Status::Connecting);
+            s.bridge = bridge;
+            s.restore = None;
+            let request = s.task.pending_request.take();
+            if resume.is_none() {
+                if request.is_some_and(|request| !request.text.is_empty()) {
+                    s.task.draft.clear();
+                }
+                s.task.thread.clear();
+                self.monitor.refresh();
             }
-            self.trees[self.index].task.thread.clear();
-            self.monitor.refresh();
         }
         self.dirty = true;
         Ok(())
@@ -473,6 +476,10 @@ impl Workspace {
                 task.name = git::branch(&root).unwrap_or_default();
             }
             task.draft = prompt.clone();
+            task.pending_request = Some(PendingRequest {
+                text: prompt,
+                images,
+            });
             if task.attachment_id.is_empty() {
                 task.attachment_id = attachments::key(&root);
             }
@@ -485,7 +492,6 @@ impl Workspace {
             if let Some(saved) = self.saved.tasks.get(&root) {
                 state.task = saved.clone();
             }
-            state.pending = Some((prompt, images));
             let blocked = state.task.blocked;
             self.persist();
             if blocked && let Err(err) = self.start_script(ctx) {

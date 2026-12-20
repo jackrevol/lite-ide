@@ -13,6 +13,8 @@ const FILE: &str = "native-workspace-v1.json";
 pub struct Task {
     pub name: String,
     pub draft: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_request: Option<PendingRequest>,
     pub thread: String,
     pub model: String,
     pub effort: String,
@@ -27,6 +29,12 @@ pub struct Task {
     pub subrepos_checked: bool,
     pub hidden: BTreeMap<String, i64>,
 }
+#[derive(Default, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PendingRequest {
+    pub text: String,
+    pub images: Vec<PathBuf>,
+}
+
 #[derive(Default, Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Agent {

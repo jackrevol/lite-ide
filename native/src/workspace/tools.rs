@@ -307,18 +307,15 @@ impl Workspace {
                 }
             };
             let reopen = s.restore.take().is_some();
-            let (text, images) = s.pending.take().unwrap_or_default();
             self.index = i;
-            if let Err(e) = self.launch(Kind::Codex, action, &text, &images, ctx) {
+            if let Err(e) = self.launch(Kind::Codex, action, ctx) {
                 if reopen {
                     self.trees[i].resume_error = Some(e.to_string());
                 } else {
                     self.error = Some(e.to_string());
                 }
-                if !text.is_empty() {
-                    self.trees[i].task.draft = text;
-                    self.dirty = true;
-                }
+                self.trees[i].task.pending_request = None;
+                self.dirty = true;
             }
             self.index = selected;
         }
@@ -839,7 +836,7 @@ impl TreeState {
         selected: bool,
     ) -> Result<Option<Launch>> {
         let Some(restore) = &self.restore else {
-            return Ok(self.pending.as_ref().map(|_| Launch::New));
+            return Ok(self.task.pending_request.as_ref().map(|_| Launch::New));
         };
         if !selected && matches!(restore, Restore::OnSelect) {
             return Ok(None);
@@ -1153,6 +1150,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_retry_after_restart_keeps_the_first_request() -> Result<()> {
+        use std::{fs, process::Command, thread};
+
+        let tmp = tempfile::tempdir()?;
+        let repo = tmp.path().join("project");
+        fs::create_dir(&repo)?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-qm",
+                "Initial commit",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&repo)
+                    .status()?
+                    .success()
+            );
+        }
+        let root = git::create(&repo, "task/startup-retry", "HEAD")?;
+        fs::write(root.join("setup.sh"), "exit 7\n")?;
+        let data = tmp.path().join("state");
+        let ctx = e::Context::default();
+        let request = PendingRequest {
+            text: "## 요구사항\n첫 요청".into(),
+            images: vec![tmp.path().join("fixture.png")],
+        };
+        let mut ws = Workspace::new(Some(&root));
+        ws.directory = Some(data.clone());
+        let task = &mut ws.trees[ws.index].task;
+        task.startup = "setup.sh".into();
+        task.draft = request.text.clone();
+        task.pending_request = Some(request.clone());
+
+        let wait = |ws: &mut Workspace, code| -> Result<()> {
+            let start = Instant::now();
+            loop {
+                ws.poll_tools(&ctx);
+                if ws.trees[ws.index]
+                    .startup
+                    .as_ref()
+                    .and_then(|job| job.status)
+                    == Some(code)
+                {
+                    return Ok(());
+                }
+                anyhow::ensure!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "종료 코드 {code} 대기 시간 초과"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        ws.start_script(&ctx)?;
+        wait(&mut ws, 7)?;
+        assert!(ws.trees[ws.index].task.blocked);
+        ws.persist();
+        drop(ws);
+
+        let mut restored = Workspace::new(None);
+        restored.saved = State::load(&data)?;
+        restored.directory = Some(data);
+        restored.open(&root)?;
+        assert!(restored.trees[restored.index].task.blocked);
+        fs::write(root.join("setup.sh"), "exit 0\n")?;
+        restored.start_script(&ctx)?;
+        wait(&mut restored, 0)?;
+        let tree = &mut restored.trees[restored.index];
+        assert!(!tree.task.blocked);
+        assert_eq!(tree.task.pending_request.as_ref(), Some(&request));
+        assert!(matches!(
+            tree.next_launch(&ctx, &restored.monitor.report, true)?,
+            Some(Launch::New)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn only_finished_background_sessions_wait_for_selection() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
@@ -1208,7 +1292,10 @@ mod tests {
             matches!(tree.next_launch(&ctx, &ws.monitor.report, true)?, Some(Launch::Resume(target)) if target == id)
         );
         tree.restore = None;
-        tree.pending = Some(("첫 요청".into(), vec![]));
+        tree.task.pending_request = Some(PendingRequest {
+            text: "첫 요청".into(),
+            images: vec![],
+        });
         assert!(matches!(
             tree.next_launch(&ctx, &ws.monitor.report, false)?,
             Some(Launch::New)

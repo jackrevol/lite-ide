@@ -80,7 +80,6 @@ impl Workspace {
                 state.startup = None;
                 state.restore = None;
                 state.live = None;
-                state.pending = None;
                 state.preparing = None;
                 if connected {
                     git::remove(&state.tree)?;
