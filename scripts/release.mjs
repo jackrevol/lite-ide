@@ -33,9 +33,10 @@ if (command === 'metadata') {
   const names = await prepareInstallers(directory, version)
   const notes = `main 커밋 ${sha}에서 자동 빌드했습니다.
 
-## 작업 초기화 재시도
+## 프로젝트 작업 목록
 
-- 첫 Codex 요청과 이미지 경로를 작업 기록에 저장합니다. 스타트업 스크립트가 실패해 앱을 재시작해도, 재실행이 성공하면 대기 중인 첫 요청을 전달합니다.
+- 과거 Codex 대화만 남은 기본 Worktree가 왼쪽 작업 목록에 별도 행으로 표시되던 문제를 수정했습니다. 실행 중이거나 응답을 기다리는 작업은 계속 표시됩니다.
+- 프로젝트 이름을 클릭하면 기본 Worktree로 이동해 기존 대화를 확인할 수 있습니다.
 
 ## 실행 권한 안내
 

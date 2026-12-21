@@ -196,7 +196,8 @@ impl Workspace {
                                     self.folded.insert(project.clone());
                                 }
                             } else {
-                                action = Some((index, Action::Select));
+                                // 별도 작업 행이 없는 기본 Worktree도 프로젝트명으로 열 수 있습니다.
+                                action = Some((first, Action::Select));
                             }
                         }
                         if icon(ui, Icon::Branch, "기준 브랜치 관리").clicked() {
@@ -218,7 +219,7 @@ impl Workspace {
                         if s.tree.root == s.tree.project
                             && s.task.thread.is_empty()
                             && s.terminals.is_empty()
-                            && s.sessions.items.is_empty()
+                            && !s.sessions.items.iter().any(|session| session.status.active())
                             && !s.task.blocked
                         {
                             continue;
@@ -355,5 +356,92 @@ impl Workspace {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_history_alone_does_not_add_a_worktree_row() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let project = tmp.path().join("project");
+        std::fs::create_dir(&project)?;
+        let git = |args: &[&str]| -> Result<()> {
+            let status = std::process::Command::new("git")
+                .current_dir(&project)
+                .args(args)
+                .status()?;
+            anyhow::ensure!(status.success());
+            Ok(())
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "initial",
+        ])?;
+        let linked = git::create(&project, "task/sample", "HEAD")?;
+        let mut ws = Workspace::new(Some(&linked));
+        assert_eq!(ws.index, 1);
+        ws.monitor.fixture(&project);
+        ws.monitor.enabled = false;
+        ws.trees[0].sessions.items = ws.monitor.report.sessions.clone();
+
+        let ctx = e::Context::default();
+        let render = |ws: &mut Workspace, events| {
+            let input = e::RawInput {
+                events,
+                ..Default::default()
+            };
+            let frame = ctx.run(input, |ctx| {
+                e::CentralPanel::default().show(ctx, |ui| ws.sidebar(ui));
+            });
+            frame
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    e::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+                    _ => None,
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let rows = render(&mut ws, vec![]);
+        assert!(rows.contains_key("task/sample"));
+        assert!(!rows.contains_key("main"));
+        let pos = rows["project"] + vec2(4., 6.);
+        let click = |pressed| e::Event::PointerButton {
+            pos,
+            button: e::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        render(&mut ws, vec![e::Event::PointerMoved(pos), click(true)]);
+        render(&mut ws, vec![click(false)]);
+        assert_eq!(ws.index, 0);
+        assert_eq!(ws.trees[0].sessions.items.len(), 1);
+        for status in [
+            Status::Running,
+            Status::Waiting,
+            Status::Idle,
+            Status::Completed,
+        ] {
+            ws.trees[0].sessions.items[0].status = status;
+            assert_eq!(
+                render(&mut ws, vec![]).contains_key("main"),
+                status.active()
+            );
+        }
+        ws.trees[0].task.thread = ws.trees[0].sessions.items[0].id.clone();
+        assert!(render(&mut ws, vec![]).contains_key("main"));
+        Ok(())
     }
 }
