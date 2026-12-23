@@ -211,9 +211,9 @@ impl Workspace {
             }
             Err(err) => ws.error = Some(err.to_string()),
         }
-        let fallback = std::env::current_dir().ok().filter(|p| {
-            !cfg!(hangul_preview) && ws.saved.projects.is_empty() && p.join(".git").exists()
-        });
+        let fallback = std::env::current_dir()
+            .ok()
+            .filter(|p| ws.saved.projects.is_empty() && p.join(".git").exists());
         if let Some(path) = path.or(fallback.as_deref()) {
             let warning = ws.error.take();
             if let Err(err) = ws.open(path) {

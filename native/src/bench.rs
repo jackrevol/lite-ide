@@ -188,9 +188,9 @@ impl Benchmark {
                     Event::Ime(egui::ImeEvent::Disabled),
                     Event::Ime(egui::ImeEvent::Preedit("글".into())),
                 ]);
-                #[cfg(not(hangul_preview))]
+                #[cfg(not(target_os = "macos"))]
                 commit_with_key(events, "글", "1");
-                #[cfg(hangul_preview)]
+                #[cfg(target_os = "macos")]
                 crate::hangul::sample(events, &[Key::R, Key::M, Key::F, Key::Num1])?;
                 events.extend([
                     Event::Text("23!_".into()),
@@ -439,9 +439,9 @@ impl Benchmark {
                         Event::Ime(egui::ImeEvent::Preedit("한".into())),
                     ]),
                     10 => {
-                        #[cfg(not(hangul_preview))]
+                        #[cfg(not(target_os = "macos"))]
                         commit_with_key(&mut raw.events, "한글", "0");
-                        #[cfg(hangul_preview)]
+                        #[cfg(target_os = "macos")]
                         crate::hangul::sample(
                             &mut raw.events,
                             &[Key::G, Key::K, Key::S, Key::R, Key::M, Key::F, Key::Num0],

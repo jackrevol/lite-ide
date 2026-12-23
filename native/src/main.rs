@@ -5,7 +5,7 @@ mod bench;
 mod codex;
 mod desktop;
 mod git;
-#[cfg(hangul_preview)]
+#[cfg(target_os = "macos")]
 mod hangul;
 mod ime;
 mod jobs;
@@ -41,7 +41,7 @@ use workspace::Workspace;
 const MINT: egui::Color32 = egui::Color32::from_rgb(108, 177, 123);
 
 struct Display {
-    #[cfg(hangul_preview)]
+    #[cfg(target_os = "macos")]
     hangul: hangul::Composer,
     #[cfg(target_os = "macos")]
     commit_keys: macos_ime::CommitKeys,
@@ -58,11 +58,7 @@ impl Display {
         proxy: EventLoopProxy<Instant>,
     ) -> Result<Self> {
         let attrs = Window::default_attributes()
-            .with_title(if cfg!(hangul_preview) {
-                "Lite IDE Hangul"
-            } else {
-                "Lite IDE"
-            })
+            .with_title("Lite IDE")
             .with_inner_size(
                 if hidden && std::env::var_os("LITE_NATIVE_COMPACT").is_some() {
                     LogicalSize::new(960., 600.)
@@ -71,8 +67,7 @@ impl Display {
                 },
             )
             .with_min_inner_size(LogicalSize::new(900., 540.))
-            .with_maximized(cfg!(hangul_preview) && !hidden)
-            .with_active(!hidden && !cfg!(hangul_preview))
+            .with_active(!hidden)
             .with_visible(false);
         #[cfg(target_os = "macos")]
         let attrs = {
@@ -129,7 +124,7 @@ impl Display {
         Ok(Self {
             #[cfg(target_os = "macos")]
             commit_keys: Default::default(),
-            #[cfg(hangul_preview)]
+            #[cfg(target_os = "macos")]
             hangul: hangul::Composer::new()?,
             ui,
             surface,
@@ -183,7 +178,7 @@ impl App {
         d.ui.run(&d.window, |ctx| {
             focus |= self.workspace.receive(ctx);
             self.workspace.draw(ctx);
-            #[cfg(hangul_preview)]
+            #[cfg(target_os = "macos")]
             ctx.output_mut(|out| {
                 // 영문에서도 두벌식으로 전환한 첫 키부터 직접 처리할 수 있게 합니다.
                 d.hangul.active = out.ime.is_some()
@@ -200,7 +195,7 @@ impl App {
             // 같은 네이티브 창 안에서 입력 대상이 바뀌어도 이전 조합을 이어 쓰지 않습니다.
             #[cfg(target_os = "macos")]
             macos_ime::end_composition();
-            #[cfg(hangul_preview)]
+            #[cfg(target_os = "macos")]
             d.hangul.reset();
             if d.ui.egui_winit.allow_ime() {
                 d.window.set_ime_allowed(false);
@@ -307,7 +302,7 @@ impl ApplicationHandler<Instant> for App {
                     modifiers,
                 });
         }
-        #[cfg(hangul_preview)]
+        #[cfg(target_os = "macos")]
         if d.hangul.active {
             let events = &mut d.ui.egui_winit.egui_input_mut().events;
             match &event {
@@ -389,11 +384,6 @@ fn main() -> Result<()> {
             .with_activation_policy(ActivationPolicy::Prohibited)
             .with_default_menu(false)
             .with_activate_ignoring_other_apps(false);
-    }
-    #[cfg(hangul_preview)]
-    {
-        use winit::platform::macos::EventLoopBuilderExtMacOS;
-        builder.with_activate_ignoring_other_apps(false);
     }
     let events = builder.build()?;
     let mut app = App {

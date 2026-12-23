@@ -73,11 +73,11 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 - **설정 → 일반 → Codex CLI 자동 업데이트**를 켜면 새 대화를 시작할 때 CLI 버전을 확인합니다. macOS에서 Homebrew로 설치한 Codex는 Homebrew 배포 버전과 비교하고, 그 외에는 npm 최신 안정 버전과 비교합니다. 업데이트에 실패하면 오류를 표시하고 기존 CLI로 시작합니다.
 - [이전 Electron판](docs/electron.md)은 `npm ci` 후 `npm run start:electron`으로 실행할 수 있습니다.
 
-## macOS 내장 두벌식 테스트
+## macOS 한글 입력
 
-CMake가 설치된 Mac에서 `sh native/hangul-preview.sh`를 실행하면 지정된 커밋의 libhangul을 빌드해 `release/Lite IDE Hangul.app`에 포함합니다. 테스트 앱은 `~/Library/Application Support/lite-ide-hangul-preview`에 별도로 설정을 저장합니다. 시스템 입력 소스 설정은 그대로 유지됩니다.
+macOS 두벌식을 선택하면 Lite IDE에서 내장 두벌식이 기본으로 동작합니다. 평소처럼 한영 키를 사용하고 터미널, 작업 입력란, 검색창에서 `한글123`이나 `값이42!`처럼 입력하세요. **설정 → 일반 → 한글 입력 방식 → 시스템 기본**을 선택하면 macOS 입력기로 돌아갑니다. 시스템 설정과 다른 앱의 입력 방식은 변경하지 않습니다.
 
-처음 실행할 때 정식 앱에 저장된 프로젝트, 세션 ID, 선택한 작업과 화면 배치를 가져옵니다. 기존 대화는 같은 Codex 서버에 연결되며, 대기 중인 요청은 다시 보내지 않습니다. macOS 두벌식을 선택한 뒤 기존 세션 입력란에서 `한글123`, `값이42` 등을 입력해 보세요. **설정 → 일반 → 한글 입력 방식**에서 내장 두벌식과 시스템 기본을 전환할 수 있습니다. 테스트 앱을 빌드한 뒤 `LITE_HANGUL_PREVIEW=1 npm test`와 `LITE_HANGUL_PREVIEW=1 npm run test:ui`로 검증합니다.
+macOS 앱에는 [libhangul](native/vendor/libhangul/README.md) 동적 라이브러리가 포함됩니다. 소스와 빌드 방법, 라이선스는 앱의 `Contents/Resources/libhangul` 폴더에 있습니다. Windows에서는 기존 시스템 입력기를 사용합니다.
 
 ## 패키징
 

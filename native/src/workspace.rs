@@ -845,7 +845,7 @@ impl Workspace {
         }
         focus
     }
-    #[cfg(hangul_preview)]
+    #[cfg(target_os = "macos")]
     pub fn builtin_hangul(&self) -> bool {
         self.saved.preferences.builtin_hangul
     }

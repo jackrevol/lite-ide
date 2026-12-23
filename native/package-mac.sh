@@ -16,6 +16,16 @@ bundle="$staging/Lite IDE.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "${CARGO_TARGET_DIR:-native/target}/$target/release/lite-ide-native" "$bundle/Contents/MacOS/Lite IDE"
 cp resources/icon.icns LICENSE "$bundle/Contents/Resources/"
+exe="$bundle/Contents/MacOS/Lite IDE"
+libdir=$(otool -l "$exe" | sed -n 's/^ *path \(.*\/libhangul\) (offset [0-9]*).*$/\1/p')
+test -n "$libdir" && test -f "$libdir/libhangul.1.dylib" || { echo "libhangul 경로 오류" >&2; exit 1; }
+mkdir -p "$bundle/Contents/Frameworks"
+lib="$bundle/Contents/Frameworks/libhangul.1.dylib"
+cp "$libdir/libhangul.1.dylib" "$lib"
+cp -R native/vendor/libhangul "$bundle/Contents/Resources/"
+install_name_tool -delete_rpath "$libdir" "$exe"
+otool -L "$exe" | grep -F '@rpath/libhangul.1.dylib'
+codesign --force --sign - "$lib"
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -34,6 +44,8 @@ PLIST
 plutil -lint "$bundle/Contents/Info.plist"
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
+# 설치본 안의 동적 라이브러리만으로 실제 프로세스가 시작되는지 확인합니다.
+printf '%s\n' '{"id":1,"method":"tools/list"}' | "$exe" --attachment-mcp "$staging/check.json" | grep -q resolve_attachment
 disk="release/Lite-IDE-$version-mac-$1.dmg"
 ln -s /Applications "$staging/Applications"
 hdiutil create -quiet -ov -format UDZO -fs HFS+ -volname "Lite IDE" -srcfolder "$staging" "$disk"

@@ -239,9 +239,7 @@ impl Workspace {
     }
     pub(super) fn poll_tools(&mut self, ctx: &e::Context) {
         if self.monitor.enabled && self.directory.is_some() {
-            if !cfg!(hangul_preview) {
-                self.poll_update(ctx);
-            }
+            self.poll_update(ctx);
             if self
                 .tools
                 .next_history
@@ -418,7 +416,7 @@ impl Workspace {
         let p = &mut self.tools.prefs;
         match tab {
             0 => {
-                #[cfg(hangul_preview)]
+                #[cfg(target_os = "macos")]
                 ui.horizontal_wrapped(|ui| {
                     ui.label(Text::new("한글 입력 방식").strong());
                     for (value, label) in [(true, "내장 두벌식"), (false, "시스템 기본")]
@@ -509,10 +507,9 @@ impl Workspace {
                 });
                 ui.separator();
                 ui.label(Text::new("앱 업데이트").strong());
-                if !cfg!(hangul_preview)
-                    && ui
-                        .checkbox(&mut p.auto_cli, "Codex CLI 자동 업데이트")
-                        .changed()
+                if ui
+                    .checkbox(&mut p.auto_cli, "Codex CLI 자동 업데이트")
+                    .changed()
                 {
                     self.saved.preferences.auto_cli = p.auto_cli;
                     self.dirty = true;
@@ -1068,9 +1065,6 @@ impl TreeState {
 
 impl Workspace {
     pub(super) fn update_button(&mut self, ui: &mut Ui) {
-        if cfg!(hangul_preview) {
-            return;
-        }
         if self.tools.installer.is_some() {
             ui.spinner();
             ui.label("설치 파일 다운로드 및 검증 중");

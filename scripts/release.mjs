@@ -33,9 +33,11 @@ if (command === 'metadata') {
   const names = await prepareInstallers(directory, version)
   const notes = `main 커밋 ${sha}에서 자동 빌드했습니다.
 
-## macOS 한글 입력
+## macOS 내장 두벌식
 
-- 터미널과 입력란에서 한글 조합 직후 첫 숫자가 빠지는 문제를 수정했습니다. 같은 숫자를 연속으로 입력해도 누른 횟수대로 표시됩니다.
+- macOS 두벌식을 선택하면 터미널과 입력란에서 내장 한글 조합기를 기본으로 사용합니다. 평소처럼 한영을 전환하고 한글 뒤에 숫자와 기호를 이어서 입력할 수 있습니다.
+- **설정 → 일반 → 한글 입력 방식**에서 내장 두벌식과 시스템 기본을 선택할 수 있습니다. 기존 프로젝트와 대화 기록은 유지됩니다.
+- 별도 입력기 설치가 필요 없습니다. libhangul의 소스와 빌드 방법, 라이선스는 앱의 Contents/Resources/libhangul 폴더에 있습니다. Windows 입력 방식은 기존과 같습니다.
 
 ## 실행 권한 안내
 

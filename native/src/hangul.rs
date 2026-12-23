@@ -1,4 +1,4 @@
-// 테스트 빌드에서만 libhangul의 두벌식 조합기를 사용합니다.
+// macOS 기본 두벌식이 선택된 경우 libhangul로 직접 조합합니다.
 // macOS 입력 소스 선택과 단축키, 숫자, 기호 처리는 원래 경로에 남겨 둡니다.
 use egui::{Event, ImeEvent, Key};
 use std::ffi::{c_char, c_void};
