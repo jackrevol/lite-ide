@@ -1148,13 +1148,10 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, process::Command, thread};
 
-    #[test]
-    fn startup_retry_after_restart_keeps_the_first_request() -> Result<()> {
-        use std::{fs, process::Command, thread};
-
-        let tmp = tempfile::tempdir()?;
-        let repo = tmp.path().join("project");
+    fn linked_task(dir: &Path, branch: &str) -> Result<PathBuf> {
+        let repo = dir.join("project");
         fs::create_dir(&repo)?;
         for args in [
             &["init", "-q", "-b", "main"][..],
@@ -1178,7 +1175,52 @@ mod tests {
                     .success()
             );
         }
-        let root = git::create(&repo, "task/startup-retry", "HEAD")?;
+        git::create(&repo, branch, "HEAD")
+    }
+
+    #[test]
+    fn selecting_an_exited_codex_terminal_resumes_only_the_saved_thread() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = linked_task(tmp.path(), "task/reconnect")?;
+        let mut ws = Workspace::new(Some(&root));
+        ws.directory = Some(tmp.path().join("state"));
+        ws.monitor.fixture(&root);
+        let ctx = e::Context::default();
+        let index = ws.index;
+        let id = ws.monitor.report.sessions[0].id.clone();
+        let mut cmd = portable_pty::CommandBuilder::new("git");
+        cmd.arg("--version");
+        ws.start(Kind::Codex, cmd, &ctx)?;
+        ws.trees[index].task.thread = id.clone();
+        ws.select_task(index, &ctx)?;
+        assert!(ws.trees[index].restore.is_none());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ws.trees[index].terminals[&Kind::Codex].closed {
+            ws.receive(&ctx);
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        ws.select_task(index, &ctx)?;
+        assert!(matches!(
+            ws.trees[index].next_launch(&ctx, &ws.monitor.report, true)?,
+            Some(Launch::Resume(target)) if target == id
+        ));
+        ws.trees[index].restore = None;
+        ws.trees[index].task.thread.clear();
+        ws.select_task(index, &ctx)?;
+        assert!(
+            ws.trees[index]
+                .next_launch(&ctx, &ws.monitor.report, true)?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn startup_retry_after_restart_keeps_the_first_request() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = linked_task(tmp.path(), "task/startup-retry")?;
         fs::write(root.join("setup.sh"), "exit 7\n")?;
         let data = tmp.path().join("state");
         let ctx = e::Context::default();

@@ -33,10 +33,9 @@ if (command === 'metadata') {
   const names = await prepareInstallers(directory, version)
   const notes = `main 커밋 ${sha}에서 자동 빌드했습니다.
 
-## 프로젝트 작업 목록
+## Codex 세션 재연결
 
-- 과거 Codex 대화만 남은 기본 Worktree가 왼쪽 작업 목록에 별도 행으로 표시되던 문제를 수정했습니다. 실행 중이거나 응답을 기다리는 작업은 계속 표시됩니다.
-- 프로젝트 이름을 클릭하면 기본 Worktree로 이동해 기존 대화를 확인할 수 있습니다.
+- Codex 터미널이 종료된 뒤 작업 목록이나 빠른 이동에서 해당 Worktree를 다시 선택하면 저장된 대화에 다시 연결합니다. 전송에 실패한 지시는 자동으로 다시 보내지 않습니다.
 
 ## 실행 권한 안내
 

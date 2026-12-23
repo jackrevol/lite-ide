@@ -495,8 +495,13 @@ impl Workspace {
     fn select_task(&mut self, index: usize, ctx: &e::Context) -> Result<()> {
         self.select(index)?;
         let s = &mut self.trees[index];
+        // 종료된 터미널은 마지막 출력을 보여 주기 위해 남아 있습니다.
+        // 저장된 대화가 있을 때만 다시 연결하고 새 요청은 만들지 않습니다.
+        let retry_codex = !s.task.shell
+            && !s.task.thread.is_empty()
+            && s.terminals.get(&Kind::Codex).is_some_and(|t| t.closed);
         if s.tree.root != s.tree.project
-            && s.terminals.is_empty()
+            && (s.terminals.is_empty() || retry_codex)
             && !s.task.blocked
             && s.task.pending_request.is_none()
             && s.restore.is_none()
@@ -508,6 +513,9 @@ impl Workspace {
             } else if !s.task.thread.is_empty() {
                 s.resume_error = None;
                 s.restore = Some(Restore::Pending);
+                if !self.monitor.error.is_empty() {
+                    self.monitor.reconnect();
+                }
             } else {
                 s.task.pending_request = Some(PendingRequest::default());
             }
