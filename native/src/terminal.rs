@@ -416,25 +416,35 @@ impl Terminal {
         Ok(None)
     }
     pub fn receive(&mut self) -> Result<()> {
-        if self.closed {
-            return Ok(());
-        }
         let previous = self.packets;
-        while !self.closed {
+        // Windows에서는 프로세스 종료를 확인한 뒤에도 ConPTY의 마지막 출력이 도착할 수 있습니다.
+        loop {
             match self.inbox.try_recv() {
                 Ok(buf) => {
                     self.packets += 1;
                     self.parser.process(&buf);
                     let replies = &mut self.parser.callbacks_mut().0;
                     if !replies.is_empty() {
-                        self.writer.write_all(replies)?;
+                        if !self.closed {
+                            self.writer.write_all(replies)?;
+                        }
                         replies.clear()
                     }
                 }
-                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    // ConPTY는 자식이 종료되어도 마스터가 열려 있으면 EOF를 보내지 않을 수 있습니다.
+                    #[cfg(windows)]
+                    if !self.closed && self.child.try_wait()?.is_some() {
+                        self.closed = true;
+                    }
+                    break;
+                }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.closed = true;
-                    self.child.try_wait()?;
+                    if !self.closed {
+                        self.closed = true;
+                        self.child.try_wait()?;
+                    }
+                    break;
                 }
             }
         }
