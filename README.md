@@ -77,7 +77,7 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 
 CMake가 설치된 Mac에서 `sh native/hangul-preview.sh`를 실행하면 지정된 커밋의 libhangul을 빌드해 `release/Lite IDE Hangul.app`에 포함합니다. 테스트 앱은 `~/Library/Application Support/lite-ide-hangul-preview`에 별도로 설정을 저장합니다. 시스템 입력 소스 설정은 그대로 유지됩니다.
 
-macOS 두벌식을 선택한 뒤 첫 화면에서 `한글123`, `값이42` 등을 입력해 보세요. **설정 → 일반 → 한글 입력 방식**에서 내장 두벌식과 시스템 기본을 전환할 수 있습니다. 테스트 앱을 빌드한 뒤 `LITE_HANGUL_PREVIEW=1 npm test`와 `LITE_HANGUL_PREVIEW=1 npm run test:ui`로 검증합니다.
+처음 실행할 때 정식 앱에 저장된 프로젝트, 세션 ID, 선택한 작업과 화면 배치를 가져옵니다. 기존 대화는 같은 Codex 서버에 연결되며, 대기 중인 요청은 다시 보내지 않습니다. macOS 두벌식을 선택한 뒤 기존 세션 입력란에서 `한글123`, `값이42` 등을 입력해 보세요. **설정 → 일반 → 한글 입력 방식**에서 내장 두벌식과 시스템 기본을 전환할 수 있습니다. 테스트 앱을 빌드한 뒤 `LITE_HANGUL_PREVIEW=1 npm test`와 `LITE_HANGUL_PREVIEW=1 npm run test:ui`로 검증합니다.
 
 ## 패키징
 

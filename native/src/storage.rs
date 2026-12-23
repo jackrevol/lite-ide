@@ -105,11 +105,37 @@ pub fn directory() -> Result<PathBuf> {
     let base = std::env::home_dir()
         .context("홈 폴더를 찾을 수 없습니다.")?
         .join("Library/Application Support");
-    Ok(base.join(if cfg!(hangul_preview) {
-        "lite-ide-hangul-preview"
-    } else {
-        "lite-ide"
-    }))
+    let dir = base.join("lite-ide");
+    #[cfg(hangul_preview)]
+    let dir = {
+        let preview = base.join("lite-ide-hangul-preview");
+        seed_preview(&dir, &preview)?;
+        preview
+    };
+    Ok(dir)
+}
+
+// 최초 실행과 이전 테스트판의 빈 작업 공간만 초기화합니다.
+// 이후 테스트 앱의 작업과 설정은 정식 앱에 덮어쓰지 않습니다.
+#[cfg(hangul_preview)]
+fn seed_preview(source: &Path, destination: &Path) -> Result<()> {
+    let existing = State::load(destination)?;
+    if !existing.projects.is_empty()
+        || !existing.tasks.is_empty()
+        || !source.join(FILE).try_exists()?
+    {
+        return Ok(());
+    }
+    let mut state = State::load(source)?;
+    state.preferences.auto_cli = false;
+    state.preferences.builtin_hangul = existing.preferences.builtin_hangul;
+    for (root, task) in &mut state.tasks {
+        // 실행 대기 요청을 복제하면 같은 작업이 두 번 전송될 수 있습니다.
+        task.pending_request = None;
+        task.reopen =
+            valid_id(&task.thread) && (task.reopen || *root == state.selected && !task.shell);
+    }
+    state.save(destination)
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -216,6 +242,59 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(hangul_preview)]
+    #[test]
+    fn preview_preserves_selection_layout_and_threads_without_resending() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("original");
+        let preview = tmp.path().join("preview");
+        let mut state = State::default();
+        state.projects.push(tmp.path().join("project"));
+        state.selected = tmp.path().join("selected");
+        state.preferences.left = 246.;
+        state.preferences.right = 297.;
+        state.subrepos.insert(
+            state.projects[0].clone(),
+            vec!["front".into(), "back".into()],
+        );
+        state.tasks.insert(
+            state.selected.clone(),
+            Task {
+                thread: "aaaaaaaa-0000-1111-1234-123456789abc".into(),
+                name: "현재 작업".into(),
+                ..Task::default()
+            },
+        );
+        state.tasks.insert(
+            tmp.path().join("pending"),
+            Task {
+                pending_request: Some(PendingRequest::default()),
+                ..Task::default()
+            },
+        );
+        state.save(&source)?;
+        State::default().save(&preview)?;
+        seed_preview(&source, &preview)?;
+        let mut copy = State::load(&preview)?;
+        assert_eq!(copy.projects, state.projects);
+        assert_eq!(copy.subrepos, state.subrepos);
+        assert_eq!(copy.selected, state.selected);
+        assert_eq!(copy.preferences.left, 246.);
+        assert_eq!(copy.preferences.right, 297.);
+        assert_eq!(
+            copy.tasks[&copy.selected].thread,
+            state.tasks[&state.selected].thread
+        );
+        assert!(copy.tasks[&copy.selected].reopen);
+        assert!(copy.tasks.values().all(|t| t.pending_request.is_none()));
+        copy.preferences.left = 255.;
+        copy.save(&preview)?;
+        seed_preview(&source, &preview)?;
+        assert_eq!(State::load(&preview)?, copy);
+        assert_eq!(State::load(&source)?, state);
+        Ok(())
+    }
+
     #[test]
     fn legacy_data_remains_intact_and_corruption_does_not_reset_native_state() -> Result<()> {
         let tmp = tempfile::tempdir()?;

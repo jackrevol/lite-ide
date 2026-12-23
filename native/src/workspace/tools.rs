@@ -238,8 +238,10 @@ impl Workspace {
         true
     }
     pub(super) fn poll_tools(&mut self, ctx: &e::Context) {
-        if self.monitor.enabled && self.directory.is_some() && !cfg!(hangul_preview) {
-            self.poll_update(ctx);
+        if self.monitor.enabled && self.directory.is_some() {
+            if !cfg!(hangul_preview) {
+                self.poll_update(ctx);
+            }
             if self
                 .tools
                 .next_history

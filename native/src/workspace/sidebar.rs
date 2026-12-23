@@ -8,18 +8,7 @@ impl Workspace {
         bar(ui, 42., |ui| {
             ui.add_space(if cfg!(target_os = "macos") { 96. } else { 14. });
             chrome::logo(ui);
-            #[cfg(not(hangul_preview))]
             ui.label(Text::new("Lite IDE").strong().size(14.));
-            #[cfg(hangul_preview)]
-            ui.label(
-                Text::new(if self.builtin_hangul() {
-                    "테스트 · 내장 두벌식"
-                } else {
-                    "테스트 · 시스템 기본"
-                })
-                .strong()
-                .size(14.),
-            );
             let start = self.saved.preferences.left + 16.;
             ui.add_space((start - ui.next_widget_position().x).max(8.));
             let width =

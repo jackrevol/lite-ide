@@ -71,6 +71,7 @@ impl Display {
                 },
             )
             .with_min_inner_size(LogicalSize::new(900., 540.))
+            .with_maximized(cfg!(hangul_preview) && !hidden)
             .with_active(!hidden && !cfg!(hangul_preview))
             .with_visible(false);
         #[cfg(target_os = "macos")]
