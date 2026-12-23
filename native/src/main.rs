@@ -5,6 +5,8 @@ mod bench;
 mod codex;
 mod desktop;
 mod git;
+#[cfg(hangul_preview)]
+mod hangul;
 mod ime;
 mod jobs;
 #[cfg(target_os = "macos")]
@@ -39,6 +41,8 @@ use workspace::Workspace;
 const MINT: egui::Color32 = egui::Color32::from_rgb(108, 177, 123);
 
 struct Display {
+    #[cfg(hangul_preview)]
+    hangul: hangul::Composer,
     #[cfg(target_os = "macos")]
     commit_keys: macos_ime::CommitKeys,
     ui: EguiGlow,
@@ -54,7 +58,11 @@ impl Display {
         proxy: EventLoopProxy<Instant>,
     ) -> Result<Self> {
         let attrs = Window::default_attributes()
-            .with_title("Lite IDE")
+            .with_title(if cfg!(hangul_preview) {
+                "Lite IDE Hangul"
+            } else {
+                "Lite IDE"
+            })
             .with_inner_size(
                 if hidden && std::env::var_os("LITE_NATIVE_COMPACT").is_some() {
                     LogicalSize::new(960., 600.)
@@ -63,7 +71,7 @@ impl Display {
                 },
             )
             .with_min_inner_size(LogicalSize::new(900., 540.))
-            .with_active(!hidden)
+            .with_active(!hidden && !cfg!(hangul_preview))
             .with_visible(false);
         #[cfg(target_os = "macos")]
         let attrs = {
@@ -120,6 +128,8 @@ impl Display {
         Ok(Self {
             #[cfg(target_os = "macos")]
             commit_keys: Default::default(),
+            #[cfg(hangul_preview)]
+            hangul: hangul::Composer::new()?,
             ui,
             surface,
             gl,
@@ -171,12 +181,26 @@ impl App {
         // egui가 프레임의 갱신 예약을 초기화한 뒤 수신해야 새 PTY 출력의 깨우기가 유실되지 않습니다.
         d.ui.run(&d.window, |ctx| {
             focus |= self.workspace.receive(ctx);
-            self.workspace.draw(ctx)
+            self.workspace.draw(ctx);
+            #[cfg(hangul_preview)]
+            ctx.output_mut(|out| {
+                // 영문에서도 두벌식으로 전환한 첫 키부터 직접 처리할 수 있게 합니다.
+                d.hangul.active = out.ime.is_some()
+                    && self.workspace.builtin_hangul()
+                    && hangul::source() != hangul::Source::System;
+                if d.hangul.active {
+                    out.ime = None;
+                } else {
+                    d.hangul.reset();
+                }
+            });
         });
         if std::mem::take(&mut self.workspace.ime.reset) && self.benchmark.is_none() {
             // 같은 네이티브 창 안에서 입력 대상이 바뀌어도 이전 조합을 이어 쓰지 않습니다.
             #[cfg(target_os = "macos")]
             macos_ime::end_composition();
+            #[cfg(hangul_preview)]
+            d.hangul.reset();
             if d.ui.egui_winit.allow_ime() {
                 d.window.set_ime_allowed(false);
                 d.window.set_ime_allowed(true);
@@ -282,6 +306,31 @@ impl ApplicationHandler<Instant> for App {
                     modifiers,
                 });
         }
+        #[cfg(hangul_preview)]
+        if d.hangul.active {
+            let events = &mut d.ui.egui_winit.egui_input_mut().events;
+            match &event {
+                WindowEvent::KeyboardInput {
+                    event,
+                    is_synthetic: false,
+                    ..
+                } if event.state.is_pressed() => {
+                    d.hangul.key_down(events, before, hangul::source());
+                }
+                WindowEvent::MouseInput {
+                    state: winit::event::ElementState::Pressed,
+                    ..
+                }
+                | WindowEvent::Focused(false) => d.hangul.flush(events, before),
+                WindowEvent::ModifiersChanged(_) if hangul::source() != hangul::Source::Korean => {
+                    d.hangul.flush(events, before)
+                }
+                _ => {}
+            }
+            if events.len() > before {
+                self.next = Some(Instant::now());
+            }
+        }
         if repaint || clipboard_key {
             self.next = Some(Instant::now());
         }
@@ -339,6 +388,11 @@ fn main() -> Result<()> {
             .with_activation_policy(ActivationPolicy::Prohibited)
             .with_default_menu(false)
             .with_activate_ignoring_other_apps(false);
+    }
+    #[cfg(hangul_preview)]
+    {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_activate_ignoring_other_apps(false);
     }
     let events = builder.build()?;
     let mut app = App {

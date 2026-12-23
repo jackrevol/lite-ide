@@ -58,6 +58,8 @@ pub struct Preferences {
     pub right: f32,
     pub hide_changes: bool,
     pub auto_cli: bool,
+    #[cfg(hangul_preview)]
+    pub builtin_hangul: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -73,7 +75,9 @@ impl Default for Preferences {
             left: 230.,
             right: 260.,
             hide_changes: false,
-            auto_cli: true,
+            auto_cli: !cfg!(hangul_preview),
+            #[cfg(hangul_preview)]
+            builtin_hangul: true,
         }
     }
 }
@@ -90,6 +94,7 @@ pub struct State {
 }
 
 pub fn directory() -> Result<PathBuf> {
+    #[cfg(not(hangul_preview))]
     if let Some(path) = std::env::var_os("LITE_IDE_DATA_DIR") {
         return Ok(path.into());
     }
@@ -100,7 +105,11 @@ pub fn directory() -> Result<PathBuf> {
     let base = std::env::home_dir()
         .context("홈 폴더를 찾을 수 없습니다.")?
         .join("Library/Application Support");
-    Ok(base.join("lite-ide"))
+    Ok(base.join(if cfg!(hangul_preview) {
+        "lite-ide-hangul-preview"
+    } else {
+        "lite-ide"
+    }))
 }
 
 pub fn valid_id(id: &str) -> bool {

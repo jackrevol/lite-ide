@@ -73,12 +73,18 @@ macOS에서도 위 앱 단축키에 ⌘ 대신 Ctrl을 쓸 수 있습니다. 터
 - **설정 → 일반 → Codex CLI 자동 업데이트**를 켜면 새 대화를 시작할 때 CLI 버전을 확인합니다. macOS에서 Homebrew로 설치한 Codex는 Homebrew 배포 버전과 비교하고, 그 외에는 npm 최신 안정 버전과 비교합니다. 업데이트에 실패하면 오류를 표시하고 기존 CLI로 시작합니다.
 - [이전 Electron판](docs/electron.md)은 `npm ci` 후 `npm run start:electron`으로 실행할 수 있습니다.
 
+## macOS 내장 두벌식 테스트
+
+CMake가 설치된 Mac에서 `sh native/hangul-preview.sh`를 실행하면 지정된 커밋의 libhangul을 빌드해 `release/Lite IDE Hangul.app`에 포함합니다. 테스트 앱은 `~/Library/Application Support/lite-ide-hangul-preview`에 별도로 설정을 저장합니다. 시스템 입력 소스 설정은 그대로 유지됩니다.
+
+macOS 두벌식을 선택한 뒤 첫 화면에서 `한글123`, `값이42` 등을 입력해 보세요. **설정 → 일반 → 한글 입력 방식**에서 내장 두벌식과 시스템 기본을 전환할 수 있습니다. 테스트 앱을 빌드한 뒤 `LITE_HANGUL_PREVIEW=1 npm test`와 `LITE_HANGUL_PREVIEW=1 npm run test:ui`로 검증합니다.
+
 ## 패키징
 
 | 대상 | 빌드 명령 | 설치 파일 |
 | --- | --- | --- |
-| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.21.5-win-x64.exe` |
-| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.21.5-mac-arm64.dmg` |
+| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.22.0-win-x64.exe` |
+| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.22.0-mac-arm64.dmg` |
 
 Windows 빌드는 MSVC와 NSIS를 사용합니다. 설치 폴더는 `%LOCALAPPDATA%\Programs\Lite IDE Native`이며 기존 Electron 설치 폴더를 유지합니다. macOS에서 Windows로 교차 빌드하려면 `mingw-w64`, `makensis`, Rust의 `x86_64-pc-windows-gnu` 대상이 필요합니다.
 

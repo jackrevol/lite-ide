@@ -322,6 +322,8 @@ impl TreeState {
 }
 
 pub struct Workspace {
+    #[cfg(hangul_preview)]
+    sample: Option<String>,
     pub(crate) ime: crate::ime::Handoff,
     keyboard: Option<(usize, Kind)>,
     terminal_area: e::Rect,
@@ -354,6 +356,8 @@ impl Workspace {
         let mut ws = Self {
             clicks: mpsc::channel(),
             ime: Default::default(),
+            #[cfg(hangul_preview)]
+            sample: None,
             keyboard: None,
             terminal_area: e::Rect::NOTHING,
             drag_title: false,
@@ -525,7 +529,9 @@ impl Workspace {
     }
     fn update(&mut self, ctx: &e::Context) {
         let Some(state) = self.trees.get_mut(self.index) else {
-            self.monitor.tick(ctx, Path::new(""), false);
+            if !cfg!(hangul_preview) {
+                self.monitor.tick(ctx, Path::new(""), false);
+            }
             return;
         };
         let active = state.status(Kind::Codex).active()
@@ -845,7 +851,48 @@ impl Workspace {
         }
         focus
     }
+    #[cfg(hangul_preview)]
+    pub fn builtin_hangul(&self) -> bool {
+        self.saved.preferences.builtin_hangul
+    }
+
     fn welcome(&mut self, ui: &mut Ui) {
+        #[cfg(hangul_preview)]
+        if self.trees.is_empty() {
+            ui.add_space((ui.available_height() / 2. - 125.).max(0.));
+            ui.vertical_centered(|ui| {
+                ui.set_max_width(ui.available_width().min(520.));
+                ui.heading("한글 입력 테스트");
+                use crate::hangul::{Source, source};
+                let status = match (self.builtin_hangul(), source()) {
+                    (true, Source::Korean) => "한글 · 내장 두벌식",
+                    (true, Source::Latin) => "영문 · 한글로 전환하면 내장 두벌식이 켜집니다",
+                    _ => "시스템 입력기 사용 중",
+                };
+                ui.label(Text::new(status).color(MINT));
+                ui.label(muted(
+                    "평소처럼 한영을 전환하고 한글 뒤에 숫자와 기호를 이어서 입력해 보세요.",
+                ));
+                ui.add_space(12.);
+                let first = self.sample.is_none();
+                let field = editor::show(
+                    ui,
+                    editor::id("sample"),
+                    self.sample.get_or_insert_default(),
+                    5,
+                    "한글123   테스트0!   값이42",
+                );
+                if first {
+                    field.response.request_focus();
+                }
+                ui.add_space(8.);
+                ui.label(muted("이 칸에 쓴 내용은 저장하거나 전송하지 않습니다."));
+                if ui.button("프로젝트 열기").clicked() {
+                    self.open_page(tools::Page::Project, ui.ctx());
+                }
+            });
+            return;
+        }
         ui.add_space((ui.available_height() / 2. - 82.).max(0.));
         let project = !self.trees.is_empty();
         ui.vertical_centered(|ui| {
@@ -1472,4 +1519,29 @@ mod tests {
         fs::remove_dir_all(parent)?;
         Ok(())
     }
+}
+
+#[cfg(all(test, hangul_preview))]
+#[test]
+fn preview_pad_accepts_typing_and_stays_out_of_saved_state() -> Result<()> {
+    use e::Key::*;
+    let ctx = e::Context::default();
+    let mut ws = Workspace::new(None);
+    let mut frame = |events| {
+        let mut input = e::RawInput {
+            screen_rect: Some(e::Rect::from_min_size(e::Pos2::ZERO, vec2(1200., 800.))),
+            events,
+            ..Default::default()
+        };
+        assert!(ws.route_input(&ctx, &mut input).is_empty());
+        ctx.run(input, |ctx| ws.draw(ctx))
+    };
+    frame(vec![]);
+    assert!(frame(vec![]).platform_output.ime.is_some());
+    let mut events = vec![];
+    crate::hangul::sample(&mut events, &[G, K, S, R, M, F, Num1, Num2, Num3, Num3])?;
+    frame(events);
+    assert_eq!(ws.sample.as_deref(), Some("한글1233"));
+    assert!(!serde_json::to_string(&ws.saved)?.contains("한글"));
+    Ok(())
 }
