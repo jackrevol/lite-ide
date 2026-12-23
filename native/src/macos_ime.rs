@@ -7,7 +7,7 @@ use objc2_app_kit::{
 };
 
 // 한글 확정에 쓰인 키를 winit이 IME에서 처리한 것으로 보고 생략할 수 있습니다.
-// 같은 AppKit keyDown에서 이미 전달한 기호나 이동 키는 다시 보내지 않습니다.
+// 같은 AppKit keyDown에서 이미 전달한 숫자·기호·이동 키는 다시 보내지 않습니다.
 #[derive(Default)]
 pub(super) struct CommitKeys {
     pending: Option<(usize, f64, Action)>,
@@ -20,6 +20,12 @@ pub(super) enum Action {
 }
 
 impl Action {
+    pub(super) fn from_text(text: &str) -> Option<Self> {
+        let [byte] = text.as_bytes() else { return None };
+        (byte.is_ascii_digit() || byte.is_ascii_punctuation())
+            .then_some(Self::Symbol(char::from(*byte)))
+    }
+
     fn delivered(self, event: &Event) -> bool {
         match self {
             Self::Symbol(symbol) => matches!(event,
@@ -86,12 +92,7 @@ fn current_key() -> Option<(f64, Action)> {
         if flags.intersects(Flags::Command | Flags::Control | Flags::Option) {
             return None;
         }
-        let text = event.characters()?.to_string();
-        let [byte] = text.as_bytes() else { return None };
-        if !byte.is_ascii_punctuation() {
-            return None;
-        }
-        Action::Symbol(char::from(*byte))
+        Action::from_text(&event.characters()?.to_string())?
     };
     Some((event.timestamp(), action))
 }
@@ -166,9 +167,10 @@ mod tests {
     }
 
     #[test]
-    fn commit_keeps_the_symbol_once_and_preserves_repeated_keys() {
-        for symbol in ['?', '!', '.', ',', '~', ':', '/', '@'] {
-            let key = Some((1., Action::Symbol(symbol)));
+    fn commit_keeps_digits_and_punctuation_once_per_key_down() {
+        for symbol in "0123456789?!.,~:/@".chars() {
+            let action = Action::from_text(&symbol.to_string()).expect("확정 키 누락");
+            let key = Some((1., action));
             for extra in [
                 None,
                 Some(commit(&symbol.to_string())),
@@ -183,7 +185,7 @@ mod tests {
                 }
                 events.push(Event::Text(symbol.to_string()));
                 let start = events.len() - 1;
-                fix.update(&mut events, start, Some((2., Action::Symbol(symbol))));
+                fix.update(&mut events, start, Some((2., action)));
                 fix.finish(&mut events);
                 let text: String = events
                     .iter()
@@ -235,7 +237,11 @@ mod tests {
 
     #[test]
     fn ignores_complete_commits_and_unrelated_keys() {
+        for text in ["", "a", "A", "ㄱ", "글", "12", " ", "\r"] {
+            assert!(Action::from_text(text).is_none());
+        }
         for (text, key) in [
+            ("한글1", Some((1., Action::Symbol('1')))),
             ("안녕?", Some((1., Action::Symbol('?')))),
             ("test", Some((1., Action::Symbol('?')))),
             ("한", None),

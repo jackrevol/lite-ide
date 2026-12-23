@@ -58,6 +58,25 @@ fn key(key: Key, ctrl: bool) -> Event {
         },
     }
 }
+fn commit_with_key(events: &mut Vec<Event>, text: &str, key: &str) {
+    events.push(Event::Ime(egui::ImeEvent::Commit(text.into())));
+    #[cfg(target_os = "macos")]
+    {
+        // 한글을 확정한 키의 문자 이벤트가 생략되는 경우를 재현합니다.
+        use crate::macos_ime::{Action, CommitKeys};
+        let mut keys = CommitKeys::default();
+        let start = events.len() - 1;
+        keys.update(
+            events,
+            start,
+            Action::from_text(key).map(|action| (1., action)),
+        );
+        keys.finish(events);
+    }
+    #[cfg(not(target_os = "macos"))]
+    events.push(Event::Text(key.into()));
+}
+
 fn drag(ui: &mut EguiGlow, step: usize, from: Pos2, to: Pos2) {
     let pos = if step == 0 { from } else { to };
     let events = &mut ui.egui_winit.egui_input_mut().events;
@@ -164,26 +183,14 @@ impl Benchmark {
                 );
                 let events = &mut ui.egui_winit.egui_input_mut().events;
                 events.push(Event::Ime(egui::ImeEvent::Disabled));
-                events.push(Event::Ime(egui::ImeEvent::Commit("한".into())));
-                #[cfg(target_os = "macos")]
-                {
-                    // 한글 확정에 사용된 ? 키를 winit이 별도 문자로 보내지 않은 경우입니다.
-                    let mut punctuation = crate::macos_ime::CommitKeys::default();
-                    let start = events.len() - 1;
-                    punctuation.update(
-                        events,
-                        start,
-                        Some((1., crate::macos_ime::Action::Symbol('?'))),
-                    );
-                    punctuation.finish(events);
-                }
-                #[cfg(not(target_os = "macos"))]
-                events.push(Event::Text("?".into()));
+                commit_with_key(events, "한", "?");
                 events.extend([
                     Event::Ime(egui::ImeEvent::Disabled),
                     Event::Ime(egui::ImeEvent::Preedit("글".into())),
-                    Event::Ime(egui::ImeEvent::Commit("글".into())),
-                    Event::Text("!_".into()),
+                ]);
+                commit_with_key(events, "글", "1");
+                events.extend([
+                    Event::Text("23!_".into()),
                     key(Key::R, true),
                     Event::Ime(egui::ImeEvent::Commit("INPUT".into())),
                     key(Key::Enter, false),
@@ -193,7 +200,7 @@ impl Benchmark {
             Step::Input if term.text().contains("OK") => {
                 ensure!(
                     term.text().matches("RETRY").count() == 1
-                        && term.text().matches("한?글!_INPUT").count() == 1,
+                        && term.text().matches("한?글123!_INPUT").count() == 1,
                     "Ctrl+R 또는 재연결 전후 입력 중복·누락"
                 );
                 ui.egui_winit
@@ -428,13 +435,15 @@ impl Benchmark {
                         Event::Ime(egui::ImeEvent::Preedit("ㅎ".into())),
                         Event::Ime(egui::ImeEvent::Preedit("한".into())),
                     ]),
-                    10 => raw.events.extend([
-                        Event::Ime(egui::ImeEvent::Commit("한글".into())),
-                        Event::Ime(egui::ImeEvent::Disabled),
-                        Event::Text("? ".into()),
-                        key(Key::ArrowLeft, false),
-                        key(Key::Backspace, false),
-                    ]),
+                    10 => {
+                        commit_with_key(&mut raw.events, "한글", "0");
+                        raw.events.extend([
+                            Event::Ime(egui::ImeEvent::Disabled),
+                            Event::Text("01? ".into()),
+                            key(Key::ArrowLeft, false),
+                            key(Key::Backspace, false),
+                        ]);
+                    }
                     _ => {}
                 }
             }
@@ -592,7 +601,7 @@ impl Benchmark {
                 );
                 ensure!(
                     ws.tab() == Tab::Terminal(Kind::Codex)
-                        && ws.codex()?.text().contains("한?글!_INPUT"),
+                        && ws.codex()?.text().contains("한?글123!_INPUT"),
                     "탭 복귀 후 출력 유실"
                 );
                 self.step = if std::env::var_os("LITE_NATIVE_UI_FIXTURE").is_some()
@@ -636,7 +645,7 @@ impl Benchmark {
                     let expected = if i == 9 {
                         "한입력을 확인합니다."
                     } else {
-                        "한글 입력을 확인합니다."
+                        "한글001 입력을 확인합니다."
                     };
                     ensure!(
                         purpose == expected,

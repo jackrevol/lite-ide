@@ -33,9 +33,9 @@ if (command === 'metadata') {
   const names = await prepareInstallers(directory, version)
   const notes = `main 커밋 ${sha}에서 자동 빌드했습니다.
 
-## Codex 세션 재연결
+## macOS 한글 입력
 
-- Codex 터미널이 종료된 뒤 작업 목록이나 빠른 이동에서 해당 Worktree를 다시 선택하면 저장된 대화에 다시 연결합니다. 전송에 실패한 지시는 자동으로 다시 보내지 않습니다.
+- 터미널과 입력란에서 한글 조합 직후 첫 숫자가 빠지는 문제를 수정했습니다. 같은 숫자를 연속으로 입력해도 누른 횟수대로 표시됩니다.
 
 ## 실행 권한 안내
 
