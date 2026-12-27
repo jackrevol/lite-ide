@@ -472,6 +472,13 @@ impl Benchmark {
                         ]);
                     }
                     2 => {
+                        // 다른 창에서 돌아온 직후, 닫히지 않은 메뉴와 검색 입력란이 있는 상태에서
+                        // 터미널을 누르고 버튼을 놓기 전에 첫 글자를 입력합니다.
+                        egui::Popup::open_id(&ctx, egui::Id::new("before-app-switch"));
+                        ui.egui_winit
+                            .egui_input_mut()
+                            .events
+                            .push(Event::WindowFocused(true));
                         click(ui, ctx.content_rect().center());
                         let events = &mut ui.egui_winit.egui_input_mut().events;
                         events.insert(events.len() - 1, Event::Text("FO".into()));

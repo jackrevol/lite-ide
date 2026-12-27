@@ -1,10 +1,68 @@
 use egui::{Event, ImeEvent, Key, Modifiers};
+use egui_glow::egui_winit::winit::{
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    window::Window,
+};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSDownArrowFunctionKey, NSEndFunctionKey, NSEventModifierFlags as Flags,
-    NSEventType, NSHomeFunctionKey, NSLeftArrowFunctionKey, NSRightArrowFunctionKey,
-    NSUpArrowFunctionKey,
+    NSEventType, NSHomeFunctionKey, NSLeftArrowFunctionKey, NSResponder, NSRightArrowFunctionKey,
+    NSUpArrowFunctionKey, NSView, NSWindow,
 };
+
+fn input_view(window: &Window) -> Option<&NSView> {
+    MainThreadMarker::new()?;
+    let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // winit이 소유한 NSView입니다. 창을 빌린 동안 메인 스레드에서만 사용합니다.
+    Some(unsafe { handle.ns_view.cast::<NSView>().as_ref() })
+}
+
+fn receives_keys(window: &NSWindow, view: &NSView) -> bool {
+    let responder: &NSResponder = view;
+    window.firstResponder().as_deref() == Some(responder)
+}
+
+pub(super) fn restore_keyboard(window: &Window, clicked: bool) {
+    let Some(view) = input_view(window) else {
+        return;
+    };
+    let Some(native) = view.window() else { return };
+    if native.attachedSheet().is_some() {
+        return;
+    }
+    // 전면 앱인데도 키를 받는 창이 없을 때만 직접 클릭한 창을 지정합니다.
+    // 다른 앱을 비활성화하거나 별도의 대화상자에서 포커스를 가져오지 않습니다.
+    if clicked && native.isVisible() && !native.isKeyWindow() {
+        let app = NSApplication::sharedApplication(MainThreadMarker::from(view));
+        if app.isActive() && app.keyWindow().is_none() {
+            native.makeKeyWindow();
+        }
+    }
+    if !receives_keys(&native, view) {
+        native.makeFirstResponder(Some(view));
+    }
+}
+
+pub(super) fn verify_hidden_keyboard(window: &Window) -> anyhow::Result<()> {
+    let view = input_view(window).ok_or_else(|| anyhow::anyhow!("테스트 뷰 누락"))?;
+    let native = view
+        .window()
+        .ok_or_else(|| anyhow::anyhow!("테스트 창 누락"))?;
+    anyhow::ensure!(!native.isVisible() && !native.isKeyWindow(), "숨김 창 필요");
+    // 다른 앱으로 제어가 넘어간 사이 창의 키 수신 대상이 해제된 경우를 재현합니다.
+    anyhow::ensure!(
+        native.makeFirstResponder(None) && !receives_keys(&native, view),
+        "키 수신 대상 해제 실패"
+    );
+    restore_keyboard(window, true);
+    anyhow::ensure!(
+        receives_keys(&native, view) && !native.isKeyWindow(),
+        "숨김 창 키 수신 대상 복원 실패"
+    );
+    Ok(())
+}
 
 // 한글 확정에 쓰인 키를 winit이 IME에서 처리한 것으로 보고 생략할 수 있습니다.
 // 같은 AppKit keyDown에서 이미 전달한 숫자·기호·이동 키는 다시 보내지 않습니다.

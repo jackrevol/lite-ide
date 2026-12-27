@@ -57,7 +57,7 @@ impl Workspace {
         if let Some(mark) = editor::route_editor_input(ctx, &mut raw.events) {
             self.ime.finish(mark);
         }
-        if self.dialog.is_some() || self.tools.open() || e::Popup::is_any_open(ctx) {
+        if self.dialog.is_some() || self.tools.open() {
             return after_click;
         }
         // 검색 표시줄이 열려 있어도 실제 입력란에 포커스가 있을 때만 키를 넘깁니다.
@@ -70,6 +70,7 @@ impl Workspace {
         });
         let mut target = visible.filter(|_| !ctx.wants_keyboard_input());
         let mut routing = true;
+        let mut popup = e::Popup::is_any_open(ctx);
         let mut composing = target.is_some_and(|(index, kind)| {
             self.trees[index]
                 .terminals
@@ -80,7 +81,8 @@ impl Workspace {
             if !routing {
                 return true;
             }
-            // 검색창에서 터미널로 돌아온 클릭과 그 직후 키가 한 프레임에 들어올 수 있습니다.
+            // 다른 앱에서 돌아와 터미널을 누른 직후의 키까지 한 프레임에 들어옵니다.
+            // 메뉴가 실제로 덮고 있는 위치라면 클릭과 키를 계속 메뉴로 보냅니다.
             if let Event::PointerButton {
                 pos,
                 button: e::PointerButton::Primary,
@@ -88,12 +90,25 @@ impl Workspace {
                 ..
             } = event
                 && visible.is_some()
-                && target.is_none()
+                && (popup || target.is_none())
                 && self.terminal_area.contains(*pos)
+                && ctx
+                    .layer_id_at(*pos)
+                    .is_none_or(|layer| layer.order == e::Order::Background)
             {
+                if popup {
+                    e::Popup::close_all(ctx);
+                    popup = false;
+                }
                 ctx.memory_mut(|m| m.stop_text_input());
                 target = visible;
                 composing = false;
+                return true;
+            }
+            if popup {
+                if matches!(event, Event::WindowFocused(false)) {
+                    e::Popup::close_all(ctx);
+                }
                 return true;
             }
             if matches!(event, Event::WindowFocused(false)) {
@@ -214,4 +229,57 @@ impl Workspace {
         }
         false
     }
+}
+
+#[cfg(test)]
+#[test]
+fn menu_and_dialog_input_cannot_leak_to_the_terminal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    assert!(
+        crate::jobs::command("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()?
+            .success()
+    );
+    let mut ws = Workspace::new(Some(dir.path()));
+    ws.keyboard = Some((0, Kind::Codex));
+    ws.terminal_area = e::Rect::from_min_size(e::Pos2::ZERO, vec2(500., 400.));
+    let ctx = e::Context::default();
+    let menu = e::Id::new("menu-over-terminal");
+    for _ in 0..2 {
+        let _ = ctx.run(Default::default(), |ctx| {
+            e::Area::new(menu)
+                .order(e::Order::Foreground)
+                .fixed_pos(e::pos2(10., 10.))
+                .show(ctx, |ui| {
+                    ui.allocate_space(vec2(100., 100.));
+                });
+        });
+    }
+    let click = |pos| Event::PointerButton {
+        pos,
+        button: e::PointerButton::Primary,
+        pressed: true,
+        modifiers: e::Modifiers::NONE,
+    };
+    let inside = e::pos2(40., 40.);
+    let outside = e::pos2(350., 250.);
+    assert_eq!(ctx.layer_id_at(inside).unwrap().order, e::Order::Foreground);
+    e::Popup::open_id(&ctx, menu);
+    let mut raw = e::RawInput {
+        events: vec![click(inside), Event::Text("메뉴".into())],
+        ..Default::default()
+    };
+    ws.route_input(&ctx, &mut raw);
+    assert!(e::Popup::is_any_open(&ctx));
+    assert_eq!(raw.events.len(), 2);
+    raw.events = vec![Event::WindowFocused(false)];
+    ws.route_input(&ctx, &mut raw);
+    assert!(!e::Popup::is_any_open(&ctx));
+    ws.open_page(tools::Page::Settings, &ctx);
+    raw.events = vec![click(outside), Event::Text("설정".into())];
+    ws.route_input(&ctx, &mut raw);
+    assert_eq!(raw.events.len(), 2);
+    Ok(())
 }

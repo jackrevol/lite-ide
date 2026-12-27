@@ -118,6 +118,10 @@ impl Display {
                 let _ = proxy.send_event(at);
             }
         });
+        #[cfg(target_os = "macos")]
+        if hidden {
+            macos_ime::verify_hidden_keyboard(&window)?;
+        }
         if !hidden {
             window.set_visible(true)
         }
@@ -266,6 +270,16 @@ impl ApplicationHandler<Instant> for App {
                 self.next = Some(Instant::now());
                 return;
             }
+            _ => {}
+        }
+        #[cfg(target_os = "macos")]
+        match event {
+            WindowEvent::Focused(true) => macos_ime::restore_keyboard(&d.window, false),
+            WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                button: winit::event::MouseButton::Left,
+                ..
+            } => macos_ime::restore_keyboard(&d.window, true),
             _ => {}
         }
         let raw = d.ui.egui_winit.egui_input();
