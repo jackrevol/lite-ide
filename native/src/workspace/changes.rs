@@ -1,11 +1,10 @@
-mod ignored;
 use super::*;
 use std::collections::HashSet;
 
 #[derive(Default)]
 struct Filters {
     search: String,
-    collapsed: HashSet<String>,
+    expanded: HashSet<String>,
 }
 
 enum Row {
@@ -14,6 +13,7 @@ enum Row {
         depth: usize,
         count: usize,
         expanded: bool,
+        lazy: bool,
     },
     File {
         index: usize,
@@ -30,16 +30,45 @@ pub(super) struct View {
     filter: Filters,
     rows: Vec<Row>,
     matches: usize,
-    ignored: ignored::Ignored,
+    ignored_folder: Option<e::Pos2>,
+    ignored_child: Option<e::Pos2>,
 }
 
 impl View {
+    pub fn expanded(&self) -> HashSet<String> {
+        let expanded = &self.filter.expanded;
+        expanded
+            .iter()
+            .filter(|dir| {
+                !self.filter.search.is_empty()
+                    || dir
+                        .match_indices('/')
+                        .all(|(end, _)| expanded.contains(&dir[..end]))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn toggle(&mut self, path: String, lazy: bool) -> bool {
+        if self.filter.expanded.remove(&path) {
+            return false;
+        }
+        // 검색으로 드러난 상위 폴더와 다시 펼친 하위 폴더도 함께 반영합니다.
+        let reload = lazy
+            || self.filter.expanded.iter().any(|child| {
+                child
+                    .strip_prefix(&path)
+                    .is_some_and(|tail| tail.starts_with('/'))
+            });
+        self.filter.expanded.insert(path);
+        reload
+    }
+
     pub fn switch(&mut self, previous: PathBuf, next: &Path) {
         self.saved
             .insert(previous, std::mem::take(&mut self.filter));
         self.filter = self.saved.remove(next).unwrap_or_default();
         self.branch = None;
-        self.ignored = Default::default();
         self.rows.clear();
         self.matches = 0;
     }
@@ -107,7 +136,13 @@ impl View {
             self.matches += 1;
             let mut depth = 0;
             let mut visible = true;
-            for (end, _) in file.path.trim_end_matches('/').match_indices('/') {
+            let path = if file.ignored() {
+                &file.path
+            } else {
+                file.path.trim_end_matches('/')
+            };
+            for (end, _) in path.match_indices('/') {
+                let lazy = end + 1 == path.len();
                 let prefix = &file.path[..end];
                 if !stack.get(depth).is_some_and(
                     |&i| matches!(&self.rows[i], Row::Folder {path, ..} if path == prefix),
@@ -118,14 +153,16 @@ impl View {
                         path: prefix.to_owned(),
                         depth,
                         count: 0,
-                        expanded: !query.is_empty() || !self.filter.collapsed.contains(prefix),
+                        lazy,
+                        expanded: (!query.is_empty() && !lazy)
+                            || self.filter.expanded.contains(prefix),
                     });
                 }
                 if let Row::Folder {
                     count, expanded, ..
                 } = &mut self.rows[stack[depth]]
                 {
-                    *count += 1;
+                    *count += usize::from(!file.ignored());
                     if !*expanded {
                         visible = false;
                         break;
@@ -133,7 +170,7 @@ impl View {
                 }
                 depth += 1;
             }
-            if visible {
+            if visible && !path.ends_with('/') {
                 self.rows.push(Row::File { index, depth });
             }
         }
@@ -333,8 +370,7 @@ fn search(ui: &mut Ui, query: &mut String, hint: &str) -> bool {
     changed
 }
 
-fn file_label(ui: &Ui, mut rect: e::Rect, label: &str) {
-    let color = ui.visuals().text_color();
+fn file_label(ui: &Ui, mut rect: e::Rect, label: &str, color: C) {
     let font = e::FontId::proportional(12.);
     let width = |s: &str| {
         ui.painter()
@@ -394,6 +430,15 @@ fn status_label(status: &str, dark: bool) -> (&str, &'static str, C) {
         C::from_rgb(145, 88, 9)
     };
     match status {
+        "!!" => (
+            "!!",
+            "Git에서 무시된 항목",
+            if dark {
+                C::from_rgb(144, 158, 181)
+            } else {
+                C::from_rgb(93, 110, 136)
+            },
+        ),
         "??" => ("U", "추적되지 않은 파일", added),
         "A" => ("A", "추가됨", added),
         "D" => ("D", "삭제됨", removed),
@@ -404,6 +449,15 @@ fn status_label(status: &str, dark: bool) -> (&str, &'static str, C) {
 }
 
 impl Workspace {
+    pub fn ignored_fixture(&self) -> (Option<e::Pos2>, Option<e::Pos2>, bool) {
+        let view = &self.trees[self.index].view;
+        (
+            view.ignored_folder,
+            view.ignored_child,
+            view.filter.expanded.contains("build"),
+        )
+    }
+
     pub(super) fn changes(&mut self, ui: &mut Ui) {
         chrome::compact(ui);
         let mut refresh = false;
@@ -507,7 +561,7 @@ impl Workspace {
                     ui.add_space(9.);
                     if !state.view.filter.search.is_empty() {
                         ui.label(
-                            Text::new(format!("{} / {}", state.view.matches, state.files.len()))
+                            Text::new(format!("{}개 일치", state.view.matches))
                                 .weak()
                                 .size(11.),
                         );
@@ -523,30 +577,10 @@ impl Workspace {
             }
         });
         let mut open = None;
-        if ((self.monitor.enabled && self.directory.is_some()) || self.fixture_dir.is_some())
-            && let Some(path) = state.view.ignored.ui(
-                ui,
-                &root,
-                state
-                    .diff
-                    .as_ref()
-                    .filter(|_| state.tab == Tab::Diff)
-                    .map(|(p, _)| p.as_str()),
-                &mut self.error,
-            )
-        {
-            let change = Change {
-                status: "??".into(),
-                path: path.clone(),
-            };
-            match git::preview(&root, &change) {
-                Ok(body) => {
-                    state.diff = Some((path, body));
-                    state.tab = Tab::Diff;
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
+        state.view.ignored_folder = None;
+        state.view.ignored_child = None;
+        let (ignored_label, ignored_hint, ignored_color) =
+            status_label("!!", ui.visuals().dark_mode);
         self.diff_button = None;
         self.second_file = None;
         let mut toggle = None;
@@ -578,7 +612,7 @@ impl Workspace {
                     let item = &state.view.rows[index];
                     let (rect, row) = ui.allocate_exact_size(
                         vec2(ui.available_width().max(30.), 27.),
-                        if filtered && matches!(item, Row::Folder { .. }) {
+                        if filtered && matches!(item, Row::Folder { lazy: false, .. }) {
                             e::Sense::hover()
                         } else {
                             e::Sense::click()
@@ -593,16 +627,24 @@ impl Workspace {
                             depth,
                             count,
                             expanded,
+                            lazy,
                         } => {
-                            chrome::highlight(ui, rect, false, row.hovered() && !filtered);
+                            let ignored = *count == 0;
+                            let tint = if ignored { ignored_color } else { weak };
+                            chrome::highlight(
+                                ui,
+                                rect,
+                                false,
+                                row.hovered() && (!filtered || *lazy),
+                            );
                             let origin = rect.left_center() + vec2(10. + indent(*depth), 0.);
                             chrome::draw(
                                 ui,
                                 origin,
                                 if *expanded { Icon::Down } else { Icon::Right },
-                                weak,
+                                tint,
                             );
-                            chrome::draw(ui, origin + vec2(18., 0.), Icon::Folder, weak);
+                            chrome::draw(ui, origin + vec2(18., 0.), Icon::Folder, tint);
                             let mut name = rect;
                             name.min.x = origin.x + 32.;
                             name.max.x -= 43.;
@@ -611,17 +653,34 @@ impl Workspace {
                                 name,
                                 path.rsplit('/').next().unwrap_or(path),
                                 12.,
-                                ui.visuals().text_color(),
+                                if ignored {
+                                    tint
+                                } else {
+                                    ui.visuals().text_color()
+                                },
                             );
                             ui.painter().text(
                                 rect.right_center() - vec2(8., 0.),
                                 e::Align2::RIGHT_CENTER,
-                                count,
-                                e::FontId::proportional(11.),
-                                weak,
+                                if ignored {
+                                    ignored_label.to_owned()
+                                } else {
+                                    count.to_string()
+                                },
+                                e::FontId::monospace(11.5),
+                                tint,
                             );
-                            if row.on_hover_text(path).clicked() && !filtered {
-                                toggle = Some(path.clone());
+                            if self.fixture_dir.is_some() && path == "build" && *lazy {
+                                state.view.ignored_folder = Some(row.rect.center());
+                            }
+                            let row = row.on_hover_ui(|ui| {
+                                ui.label(path);
+                                if ignored {
+                                    ui.label(Text::new(ignored_hint).color(tint));
+                                }
+                            });
+                            if row.clicked() && (!filtered || *lazy) {
+                                toggle = Some((path.clone(), *lazy));
                             }
                             continue;
                         }
@@ -634,11 +693,25 @@ impl Workspace {
                     let (status, description, color) =
                         status_label(&file.status, ui.visuals().dark_mode);
                     let start = rect.left_center() + vec2(15. + indent(depth), 0.);
-                    chrome::draw(ui, start, Icon::File, weak);
+                    chrome::draw(
+                        ui,
+                        start,
+                        Icon::File,
+                        if file.ignored() { color } else { weak },
+                    );
                     let mut name = rect;
                     name.min.x = start.x + 14.;
                     name.max.x -= 29.;
-                    file_label(ui, name, &file_name(Path::new(&file.path)));
+                    file_label(
+                        ui,
+                        name,
+                        &file_name(Path::new(&file.path)),
+                        if file.ignored() {
+                            color
+                        } else {
+                            ui.visuals().text_color()
+                        },
+                    );
                     ui.painter().text(
                         rect.right_center() - vec2(8., 0.),
                         e::Align2::RIGHT_CENTER,
@@ -650,7 +723,11 @@ impl Workspace {
                         ui.label(&file.path);
                         ui.label(Text::new(description).color(color));
                     });
-                    if self.diff_button.is_none() {
+                    if file.ignored() {
+                        if self.fixture_dir.is_some() && file.path.starts_with("build/") {
+                            state.view.ignored_child = Some(row.rect.center());
+                        }
+                    } else if self.diff_button.is_none() {
                         self.diff_button = Some(row.rect.center());
                     } else if self.fixture_dir.is_some() {
                         self.second_file.get_or_insert(row.rect.center());
@@ -661,11 +738,14 @@ impl Workspace {
                     }
                 }
             });
-        if let Some(path) = toggle {
-            if !state.view.filter.collapsed.remove(&path) {
-                state.view.filter.collapsed.insert(path);
-            }
+        if let Some((path, lazy)) = toggle {
+            let reload = state.view.toggle(path, lazy);
             state.view.rebuild(&state.files);
+            if reload {
+                state.changes = None;
+                state.refresh(ui.ctx());
+            }
+            ui.ctx().request_repaint();
         }
         if let Some(i) = open {
             self.error = state.open_file(i).err().map(|e| e.to_string())
@@ -676,6 +756,74 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn mixed_folders_share_rows_and_only_count_changes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        jobs::output(jobs::command("git").current_dir(&root).arg("init"))?;
+        fs::create_dir_all(root.join(".git/info"))?;
+        fs::write(root.join(".git/info/exclude"), "build/\n*.log\n")?;
+        fs::create_dir_all(root.join("src/build/sub"))?;
+        fs::write(root.join("src/build/sub/report.txt"), "report")?;
+        fs::write(root.join("src/app.rs"), "fn main() {}")?;
+        fs::write(root.join("src/output.log"), "log")?;
+        let mut view = View::default();
+        let read = |v: &View| Changes::read(&root, None, v.expanded());
+        let initial = read(&view)?;
+        assert_eq!(git::change_count(&root)?, 1);
+        assert_eq!(initial.files.len(), 3);
+        view.rebuild(&initial.files);
+        assert!(matches!(
+            view.rows[..],
+            [Row::Folder {
+                count: 1,
+                expanded: false,
+                ..
+            }]
+        ));
+        assert!(!view.toggle("src".into(), false));
+        view.rebuild(&initial.files);
+        assert!(matches!(
+            view.rows[..],
+            [
+                Row::Folder { count: 1, .. },
+                Row::File { depth: 1, .. },
+                Row::Folder {
+                    count: 0,
+                    lazy: true,
+                    expanded: false,
+                    ..
+                },
+                Row::File { depth: 1, .. },
+            ]
+        ));
+        assert!(view.toggle("src/build".into(), true));
+        let children = read(&view)?;
+        assert_eq!(children.files.len(), 4);
+        assert!(
+            children
+                .files
+                .iter()
+                .any(|f| f.ignored() && f.path == "src/build/sub/")
+        );
+        assert!(view.toggle("src/build/sub".into(), true));
+        let loaded = read(&view)?;
+        view.filter.search = "REPORT".into();
+        view.rebuild(&loaded.files);
+        assert_eq!(view.matches, 1);
+        let Some(Row::File { index, depth: 3 }) = view.rows.last() else {
+            anyhow::bail!("무시 파일 검색 실패");
+        };
+        assert_eq!(git::preview(&root, &loaded.files[*index])?, "report");
+        view.filter.search.clear();
+        assert!(!view.toggle("src".into(), false));
+        assert_eq!(read(&view)?.files.len(), 3);
+        assert!(view.toggle("src".into(), false));
+        assert_eq!(read(&view)?.files.len(), 5);
+        Ok(())
+    }
 
     #[test]
     fn filter_reveals_nested_matches_without_losing_repo_folds() {
@@ -684,7 +832,7 @@ mod tests {
             path: path.into(),
             status: "M".into(),
         });
-        view.filter.collapsed.insert("src".into());
+
         view.rebuild(&files);
         assert!(matches!(
             view.rows[0],
@@ -694,7 +842,8 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(view.rows.len(), 3);
+        assert_eq!(view.rows.len(), 2);
+        view.filter.expanded.insert("src".into());
         view.filter.search = "B/가".into();
         view.rebuild(&files);
         assert_eq!(view.matches, 1);
@@ -709,10 +858,16 @@ mod tests {
         view.switch("main".into(), Path::new("api"));
         view.rebuild(&files);
         assert_eq!(view.matches, 4);
-        assert!(matches!(view.rows[0], Row::Folder { expanded: true, .. }));
+        assert!(matches!(
+            view.rows[0],
+            Row::Folder {
+                expanded: false,
+                ..
+            }
+        ));
         view.switch("api".into(), Path::new("main"));
         assert_eq!(view.filter.search, "B/가");
-        assert!(view.filter.collapsed.contains("src"));
+        assert!(view.filter.expanded.contains("src"));
         view.filter.search = "검색 결과 없음".into();
         view.rebuild(&files);
         assert!(view.rows.is_empty());

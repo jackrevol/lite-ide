@@ -130,10 +130,51 @@ struct Changes {
     branch: Option<String>,
     files: Vec<Change>,
     preview: Option<(String, Result<String>)>,
+    folder_error: Option<anyhow::Error>,
 }
 impl Changes {
-    fn read(repo: &Path, path: Option<String>) -> Result<Self> {
+    fn read(
+        repo: &Path,
+        path: Option<String>,
+        expanded: std::collections::HashSet<String>,
+    ) -> Result<Self> {
         let mut files = git::changes(repo)?;
+        let mut folder_error = None;
+        // 무시된 폴더는 펼쳐진 경로만 한 단계씩 읽습니다.
+        let mut i = 0;
+        while i < files.len() && !expanded.is_empty() {
+            let file = &files[i];
+            i += 1;
+            if file.ignored()
+                && let Some(dir) = file.path.strip_suffix('/')
+                && expanded.contains(dir)
+            {
+                let entries = match git::ignored(repo, &repo.join(dir)) {
+                    Ok(entries) => entries,
+                    Err(err) => {
+                        // 폴더가 삭제되거나 읽기 권한이 없어도 다른 변경은 갱신합니다.
+                        folder_error.get_or_insert_with(|| {
+                            err.context(format!("{dir} 폴더를 읽을 수 없습니다."))
+                        });
+                        continue;
+                    }
+                };
+                files.extend(entries.into_iter().map(|(child, folder)| {
+                    let mut path = child.to_string_lossy().into_owned();
+                    #[cfg(windows)]
+                    {
+                        path = path.replace('\\', "/");
+                    }
+                    if folder {
+                        path.push('/');
+                    }
+                    Change {
+                        path,
+                        status: "!!".into(),
+                    }
+                }));
+            }
+        }
         // Git reports untracked files separately. Group them off the UI thread.
         files.sort_unstable_by(|a, b| a.path.split('/').cmp(b.path.split('/')));
         let preview = path.and_then(|name| {
@@ -145,6 +186,7 @@ impl Changes {
         Ok(Self {
             files,
             preview,
+            folder_error,
             branch: git::branch(repo).ok(),
         })
     }
@@ -238,19 +280,21 @@ impl TreeState {
         }
         let repo = self.repo_path().to_owned();
         let path = self.diff.as_ref().map(|d| d.0.clone());
+        let expanded = self.view.expanded();
         let (tx, rx) = mpsc::channel();
         let wake = ctx.clone();
         self.changes = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(Changes::read(&repo, path));
+            let _ = tx.send(Changes::read(&repo, path, expanded));
             wake.request_repaint();
         });
     }
     fn set_changes(&mut self, snapshot: Changes) -> Result<()> {
         self.view.branch = snapshot.branch.clone();
-        self.view
-            .counts
-            .insert(self.repo_path().to_owned(), snapshot.files.len());
+        self.view.counts.insert(
+            self.repo_path().to_owned(),
+            snapshot.files.iter().filter(|f| !f.ignored()).count(),
+        );
         if self.repo == 0
             && let Some(branch) = snapshot.branch
         {
@@ -264,7 +308,7 @@ impl TreeState {
             .is_some_and(|(name, _)| self.panel.diffs.contains(name));
         self.panel
             .diffs
-            .retain(|path| self.files.iter().any(|f| &f.path == path));
+            .retain(|path| self.files.iter().any(|f| !f.ignored() && &f.path == path));
         if let Some((name, body)) = &mut self.diff {
             if !self.files.iter().any(|c| &c.path == name) {
                 if active_was_tracked {
@@ -275,6 +319,9 @@ impl TreeState {
             {
                 *body = preview?;
             }
+        }
+        if let Some(err) = snapshot.folder_error {
+            return Err(err);
         }
         Ok(())
     }
@@ -312,7 +359,7 @@ impl TreeState {
     fn open_file(&mut self, i: usize) -> Result<()> {
         let change = &self.files[i];
         let body = git::preview(self.repo_path(), change)?;
-        if !self.panel.diffs.contains(&change.path) {
+        if !change.ignored() && !self.panel.diffs.contains(&change.path) {
             self.panel.diffs.push(change.path.clone());
         }
         self.diff = Some((change.path.clone(), body));
@@ -488,7 +535,11 @@ impl Workspace {
         self.last_refresh = Instant::now() - Duration::from_secs(10);
         if !self.monitor.enabled {
             let state = &mut self.trees[index];
-            state.set_changes(Changes::read(state.repo_path(), None)?)?;
+            state.set_changes(Changes::read(
+                state.repo_path(),
+                None,
+                state.view.expanded(),
+            )?)?;
         }
         Ok(())
     }
@@ -715,7 +766,13 @@ impl Workspace {
     }
     pub fn first_file_active(&self) -> bool {
         let s = &self.trees[self.index];
-        s.panel.diffs.len() == 1 && s.diff.as_ref().is_some_and(|(p, _)| p == &s.files[0].path)
+        s.panel.diffs.len() == 1
+            && s.diff.as_ref().is_some_and(|(p, _)| {
+                s.files
+                    .iter()
+                    .find(|f| !f.ignored() && !f.path.contains('/'))
+                    .is_some_and(|f| p == &f.path)
+            })
     }
     pub fn active_close(&self) -> Option<e::Pos2> {
         self.trees[self.index].sessions.active_close

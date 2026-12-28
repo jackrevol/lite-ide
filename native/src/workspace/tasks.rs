@@ -943,7 +943,7 @@ done
                 .success()
         );
         fs::write(sub.join("파일.txt"), "처음")?;
-        tree.set_changes(Changes::read(tree.repo_path(), None)?)?;
+        tree.set_changes(Changes::read(tree.repo_path(), None, tree.view.expanded())?)?;
         assert_eq!(tree.view.branch.as_deref(), Some("sub-branch"));
         assert_eq!(tree.tree.branch, "main");
         assert_eq!(tree.view.counts.get(&sub), Some(&1));
@@ -951,7 +951,11 @@ done
         tree.set_repos(vec![b.join("added"), sub.clone()]);
         assert_eq!(tree.repo_path(), sub);
         fs::write(sub.join("파일.txt"), "수정")?;
-        tree.set_changes(Changes::read(tree.repo_path(), Some("파일.txt".into()))?)?;
+        tree.set_changes(Changes::read(
+            tree.repo_path(),
+            Some("파일.txt".into()),
+            tree.view.expanded(),
+        )?)?;
         assert!(tree.tab == Tab::Diff);
         assert_eq!(tree.diff.as_ref().unwrap().1, "수정");
         tree.set_repos(vec![]);

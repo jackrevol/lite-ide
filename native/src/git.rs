@@ -18,6 +18,11 @@ pub struct Change {
     pub status: String,
     pub path: String,
 }
+impl Change {
+    pub fn ignored(&self) -> bool {
+        self.status == "!!"
+    }
+}
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("git");
@@ -67,19 +72,21 @@ pub fn worktrees(root: &Path) -> Result<Vec<Worktree>> {
     Ok(trees)
 }
 
-fn porcelain(root: &Path) -> Result<String> {
-    git(
-        root,
-        &["status", "--porcelain=v1", "-z", "--no-renames", "-uall"],
-    )
+fn porcelain(root: &Path, include_ignored: bool) -> Result<String> {
+    let mut args = vec!["status", "--porcelain=v1", "-z", "--no-renames", "-uall"];
+    if include_ignored {
+        // 폴더 자체가 무시된 경우 하위 파일 전체 대신 폴더 경로 하나만 받습니다.
+        args.push("--ignored=matching");
+    }
+    git(root, &args)
 }
 
 pub fn change_count(root: &Path) -> Result<usize> {
-    Ok(porcelain(root)?.bytes().filter(|b| *b == 0).count())
+    Ok(porcelain(root, false)?.bytes().filter(|b| *b == 0).count())
 }
 
 pub fn changes(root: &Path) -> Result<Vec<Change>> {
-    Ok(porcelain(root)?
+    Ok(porcelain(root, true)?
         .split_terminator('\0')
         .filter_map(|line| {
             Some(Change {
@@ -87,12 +94,13 @@ pub fn changes(root: &Path) -> Result<Vec<Change>> {
                 path: line.get(3..)?.to_string(),
             })
         })
+        .filter(|file| !file.ignored() || !root.join(&file.path).is_symlink())
         .collect())
 }
 
 pub fn preview(root: &Path, change: &Change) -> Result<String> {
     const LIMIT: usize = 1024 * 1024;
-    if change.status == "??" {
+    if change.status == "??" || change.ignored() {
         let path = root.join(&change.path);
         ensure!(
             path.symlink_metadata()?.is_file()

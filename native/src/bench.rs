@@ -364,30 +364,34 @@ impl Benchmark {
                 self.step = Step::Diff(i + 1);
             }
             Step::Ignored(i) => {
-                let (header, first, nested) = ws.ignored_fixture();
+                let (folder, child, expanded) = ws.ignored_fixture();
                 match i {
-                    0 => click(ui, header),
-                    13 => {
-                        ensure!(!nested, "상위 폴더 이동 실패");
-                        click(ui, header);
-                    }
-                    2 | 5 | 12 if first.is_none() => {
-                        ctx.request_repaint_after(Duration::from_millis(16));
-                        return Ok(());
-                    }
+                    0 => ensure!(
+                        !expanded && child.is_none(),
+                        "무시 폴더가 기본으로 펼쳐졌습니다."
+                    ),
                     2 => ui
                         .egui_winit
                         .egui_input_mut()
                         .events
-                        .push(Event::PointerMoved(first.unwrap())),
-                    4 => click(ui, first.context("무시된 폴더가 없습니다.")?),
-                    6 => ensure!(nested, "무시된 폴더 진입 실패"),
-                    7 => click(ui, first.context("무시된 파일이 없습니다.")?),
+                        .push(Event::PointerMoved(
+                            folder.context("통합 목록에 무시 폴더가 없습니다.")?,
+                        )),
+                    4 => click(ui, folder.context("무시된 폴더가 없습니다.")?),
+                    6 => {
+                        ensure!(expanded, "무시된 폴더 펼치기 실패");
+                        if child.is_none() {
+                            ctx.request_repaint_after(Duration::from_millis(16));
+                            return Ok(());
+                        }
+                    }
+                    7 => click(ui, child.context("무시된 파일이 없습니다.")?),
                     9 => {
                         ensure!(ws.tab() == Tab::Diff, "무시된 파일 미리보기 실패");
                         click(ui, ws.active_close().context("미리보기 닫기 버튼 누락")?);
                     }
-                    11 => click(ui, header + egui::vec2(0., 26.)),
+                    11 => click(ui, folder.context("폴더 접기 버튼이 없습니다.")?),
+                    13 => ensure!(!expanded && child.is_none(), "무시된 폴더 접기 실패"),
                     14 => {
                         ensure!(
                             ws.first_file_active(),
