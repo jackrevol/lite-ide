@@ -192,11 +192,12 @@ impl Drop for Awake {
 #[derive(Debug, PartialEq)]
 enum OpenMode {
     Default,
+    Folder,
     Reveal,
     Text,
 }
 
-pub fn is_document(path: &Path) -> bool {
+fn is_document(path: &Path) -> bool {
     let ext = path
         .extension()
         .unwrap_or_default()
@@ -205,6 +206,8 @@ pub fn is_document(path: &Path) -> bool {
     matches!(
         ext.as_str(),
         "md" | "txt"
+            | "html"
+            | "htm"
             | "pdf"
             | "png"
             | "jpg"
@@ -232,6 +235,15 @@ pub fn is_document(path: &Path) -> bool {
 
 // 변경 목록과 폴더 메뉴는 작업 폴더 범위를 유지합니다.
 pub fn open(root: &Path, target: &str, reveal: bool) -> Result<()> {
+    let (path, mode) = worktree_target(root, target, reveal)?;
+    launch(crate::git::cli_path(&path)?, mode)
+}
+
+fn worktree_target(
+    root: &Path,
+    target: &str,
+    reveal: bool,
+) -> Result<(std::path::PathBuf, OpenMode)> {
     let path = root.join(target).canonicalize()?;
     ensure!(
         path.starts_with(root.canonicalize()?),
@@ -246,7 +258,7 @@ pub fn open(root: &Path, target: &str, reveal: bool) -> Result<()> {
         );
         OpenMode::Default
     };
-    launch(crate::git::cli_path(&path)?, mode)
+    Ok((path, mode))
 }
 
 fn check_local(path: &Path) -> Result<()> {
@@ -269,7 +281,7 @@ fn check_local(path: &Path) -> Result<()> {
 
 fn terminal_file(root: &Path, target: &str) -> Result<(std::path::PathBuf, OpenMode)> {
     ensure!(
-        !target.chars().any(char::is_control),
+        !target.is_empty() && !target.chars().any(char::is_control),
         "잘못된 파일 경로입니다."
     );
     let path = if target.starts_with("file:") {
@@ -285,24 +297,54 @@ fn terminal_file(root: &Path, target: &str) -> Result<(std::path::PathBuf, OpenM
         root.join(target)
     };
     check_local(&path)?;
-    ensure!(is_document(&path), "지원하지 않는 파일 형식입니다.");
     // 심볼릭 링크가 가리키는 실제 파일도 검사한 뒤 그 경로로 엽니다.
-    let path = path.canonicalize()?;
+    let original = path;
+    let path = original.canonicalize()?;
     check_local(&path)?;
+    let inside = path.starts_with(root.canonicalize()?);
+    let info = path.metadata()?;
+    let ext = path.extension().unwrap_or_default().to_ascii_lowercase();
+    let ext = ext.to_str().unwrap_or_default();
+    if inside && info.is_dir() {
+        // macOS 앱 번들은 실행을 피하고 위치만 표시합니다.
+        let mode = if ext == "app" {
+            OpenMode::Reveal
+        } else {
+            OpenMode::Folder
+        };
+        return Ok((path, mode));
+    }
+    ensure!(info.is_file(), "일반 파일이나 작업 폴더만 열 수 있습니다.");
+    let document = is_document(&path);
     ensure!(
-        path.is_file() && is_document(&path),
+        document == is_document(&original),
         "지원하지 않는 파일 형식입니다."
     );
-    // 외부 스크립트는 파일 연결 설정에 따라 실행될 수 있으므로 텍스트로 엽니다.
-    let script = path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("py"));
-    let mode = if script && !path.starts_with(root.canonicalize()?) {
-        OpenMode::Text
+    let mode = if document {
+        // 외부 스크립트는 파일 연결 설정에 따라 실행될 수 있으므로 텍스트로 엽니다.
+        if !inside && matches!(ext, "js" | "py") {
+            OpenMode::Text
+        } else {
+            OpenMode::Default
+        }
     } else {
-        OpenMode::Default
+        ensure!(inside, "지원하지 않는 파일 형식입니다.");
+        // 설정 파일은 텍스트로 열고 알 수 없는 형식은 위치만 표시합니다.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        match ext {
+            "exe" | "com" | "bat" | "cmd" | "lnk" | "msi" => {
+                anyhow::bail!("지원하지 않는 파일 형식입니다.")
+            }
+            "" | "env" | "ini" | "conf" | "cfg" | "properties" | "lock" => OpenMode::Text,
+            _ if name.starts_with(".env.") => OpenMode::Text,
+            _ => OpenMode::Reveal,
+        }
     };
     Ok((path, mode))
+}
+
+pub fn is_terminal_path(root: &Path, target: &str) -> bool {
+    is_document(Path::new(target)) || terminal_file(root, target).is_ok()
 }
 
 pub fn open_link(root: &Path, target: &str) -> Result<()> {
@@ -323,6 +365,9 @@ fn launch(value: &str, mode: OpenMode) -> Result<()> {
     {
         let mut cmd = command("open");
         match mode {
+            OpenMode::Folder => {
+                cmd.args(["-a", "Finder"]);
+            }
             OpenMode::Reveal => {
                 cmd.arg("-R");
             }
@@ -335,6 +380,9 @@ fn launch(value: &str, mode: OpenMode) -> Result<()> {
     }
     #[cfg(windows)]
     match mode {
+        OpenMode::Folder => {
+            command("explorer.exe").arg(value).spawn()?;
+        }
         OpenMode::Reveal => {
             command("explorer.exe")
                 .arg(format!("/select,{value}"))
@@ -385,6 +433,56 @@ mod link_tests {
     use std::fs;
 
     #[test]
+    fn ignored_worktree_links_and_html_use_the_expected_app() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        crate::jobs::output(command("git").current_dir(&root).arg("init"))?;
+        fs::write(root.join(".gitignore"), "build/\n.env.local\n")?;
+        let folder = root.join("build");
+        fs::create_dir(&folder)?;
+        fs::write(root.join(".env.local"), "MODE=test")?;
+        assert_eq!(crate::git::ignored(&root, &root)?.len(), 2);
+        for name in ["보고서.HTML", "index.htm"] {
+            let page = folder.join(name);
+            fs::write(&page, "<html></html>")?;
+            assert_eq!(
+                worktree_target(&root, &format!("build/{name}"), false)?,
+                (page.clone(), OpenMode::Default)
+            );
+            let uri = url::Url::from_file_path(&page).unwrap();
+            for target in [format!("build/{name}"), uri.to_string()] {
+                assert_eq!(
+                    terminal_file(&root, &target)?,
+                    (page.clone(), OpenMode::Default)
+                );
+            }
+        }
+        for target in ["build", "build/", folder.to_str().unwrap()] {
+            assert_eq!(
+                terminal_file(&root, target)?,
+                (folder.clone(), OpenMode::Folder)
+            );
+        }
+        assert_eq!(
+            terminal_file(&root, ".env.local")?,
+            (root.join(".env.local"), OpenMode::Text)
+        );
+        fs::write(folder.join("data.bin"), [0, 1])?;
+        assert_eq!(
+            terminal_file(&root, "build/data.bin")?,
+            (folder.join("data.bin"), OpenMode::Reveal)
+        );
+        fs::write(folder.join("run.cmd"), "echo test")?;
+        assert!(terminal_file(&root, "build/run.cmd").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("run.cmd", folder.join("fake.html"))?;
+            assert!(terminal_file(&root, "build/fake.html").is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn terminal_links_can_open_local_documents_outside_the_worktree() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().join("worktree");
@@ -426,7 +524,7 @@ mod link_tests {
     }
 
     #[test]
-    fn terminal_links_reject_remote_targets_executables_and_directories() -> Result<()> {
+    fn terminal_links_reject_remote_targets_executables_and_external_directories() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().join("worktree");
         fs::create_dir(&root)?;
@@ -446,6 +544,8 @@ mod link_tests {
         {
             std::os::unix::fs::symlink(exe, root.join("fake.txt"))?;
             assert!(terminal_file(&root, "fake.txt").is_err());
+            std::os::unix::fs::symlink(tmp.path(), root.join("outside"))?;
+            assert!(terminal_file(&root, "outside").is_err());
         }
         #[cfg(windows)]
         {

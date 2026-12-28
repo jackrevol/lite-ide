@@ -327,6 +327,7 @@ pub struct Terminal {
     pub waiting: bool,
     selection: Option<((u16, u16), (u16, u16))>,
     root: std::path::PathBuf,
+    hovered_path: Option<(String, bool, f64)>,
 }
 
 impl Terminal {
@@ -394,6 +395,7 @@ impl Terminal {
             waiting: false,
             selection: None,
             root: root.to_owned(),
+            hovered_path: None,
         })
     }
 
@@ -713,7 +715,20 @@ impl Terminal {
             if let Some(pos) = response.hover_pos() {
                 let (row, col) = point(pos);
                 let screen = self.parser.screen();
-                if let Some(target) = link_at(screen, row, col, &self.parser.callbacks().3) {
+                let now = ui.input(|i| i.time);
+                let target = link_at(screen, row, col, &self.parser.callbacks().3, |path| {
+                    // 같은 단어 위에서 매 프레임 파일 시스템을 조회하지 않습니다.
+                    if let Some((last, valid, time)) = &self.hovered_path
+                        && last == path
+                        && now - time < 0.5
+                    {
+                        return *valid;
+                    }
+                    let valid = crate::desktop::is_terminal_path(&self.root, path);
+                    self.hovered_path = Some((path.to_owned(), valid, now));
+                    valid
+                });
+                if let Some(target) = target {
                     response
                         .clone()
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1324,7 +1339,13 @@ fn codex_start_screen() -> Result<()> {
     result
 }
 
-fn link_at(screen: &vt100::Screen, row: u16, col: u16, osc: &[(String, String)]) -> Option<String> {
+fn link_at(
+    screen: &vt100::Screen,
+    row: u16,
+    col: u16,
+    osc: &[(String, String)],
+    is_path: impl FnOnce(&str) -> bool,
+) -> Option<String> {
     // 자동 줄바꿈된 경로만 연결합니다. 명시적으로 개행된 출력은 별도 줄입니다.
     let (rows, cols) = screen.size();
     let mut first = row;
@@ -1337,10 +1358,15 @@ fn link_at(screen: &vt100::Screen, row: u16, col: u16, osc: &[(String, String)])
     }
     let line = screen.contents_between(first, 0, last, cols.get());
     let before = screen.contents_between(first, 0, row, col);
-    find_link(&line, before.len(), osc)
+    find_link(&line, before.len(), osc, is_path)
 }
 
-fn find_link(line: &str, offset: usize, osc: &[(String, String)]) -> Option<String> {
+fn find_link(
+    line: &str,
+    offset: usize,
+    osc: &[(String, String)],
+    is_path: impl FnOnce(&str) -> bool,
+) -> Option<String> {
     if offset >= line.len() {
         return None;
     }
@@ -1388,8 +1414,14 @@ fn find_link(line: &str, offset: usize, osc: &[(String, String)]) -> Option<Stri
             target = name;
         }
     }
-    crate::desktop::is_document(Path::new(target)).then(|| target.into())
+    (!matches!(target, "" | "." | "..") && is_path(target)).then(|| target.into())
 }
+
+#[cfg(test)]
+fn test_path(target: &str) -> bool {
+    crate::desktop::is_terminal_path(Path::new("."), target)
+}
+
 #[cfg(test)]
 #[test]
 fn fragmented_osc_and_links() {
@@ -1404,14 +1436,37 @@ fn fragmented_osc_and_links() {
     }
     assert!(p.callbacks().1.is_some());
     assert_eq!(
-        find_link("example", 1, &p.callbacks().3).as_deref(),
+        find_link("example", 1, &p.callbacks().3, test_path).as_deref(),
         Some("https://example.com")
     );
     assert_eq!(
-        find_link("문서 (보고서 자료.pdf:15)", 11, &[]).as_deref(),
+        find_link("문서 (보고서 자료.pdf:15)", 11, &[], test_path).as_deref(),
         Some("보고서 자료.pdf")
     );
-    assert!(find_link("x.exe", 0, &[]).is_none());
+    assert!(find_link("x.exe", 0, &[], test_path).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn worktree_links_include_folders_config_and_html() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    std::fs::create_dir(root.join("build"))?;
+    std::fs::write(root.join(".env.local"), "MODE=test")?;
+    let is_path = |s: &str| crate::desktop::is_terminal_path(root, s);
+    for (line, target) in [
+        ("build", "build"),
+        ("`build/`", "build/"),
+        (".env.local:1", ".env.local"),
+        ("(build/결과 보고서.HTML#L10)", "build/결과 보고서.HTML"),
+        ("build/index.htm:2:1", "build/index.htm"),
+    ] {
+        assert_eq!(find_link(line, 2, &[], is_path).as_deref(), Some(target));
+    }
+    for word in ["문장", "missing/", ".", ""] {
+        assert!(find_link(word, 0, &[], is_path).is_none());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1421,17 +1476,17 @@ fn external_document_links_survive_wrapping_and_spaces() {
     parser.process("경로 \"../outside/회의 자료.pdf\"\r\n다음 줄".as_bytes());
     for (row, col) in [(0, 7), (1, 2)] {
         assert_eq!(
-            link_at(parser.screen(), row, col, &[]).as_deref(),
+            link_at(parser.screen(), row, col, &[], test_path).as_deref(),
             Some("../outside/회의 자료.pdf")
         );
     }
-    assert!(link_at(parser.screen(), 2, 2, &[]).is_none());
+    assert!(link_at(parser.screen(), 2, 2, &[], test_path).is_none());
     assert_eq!(
-        find_link("~/Documents/code.rs#L23", 5, &[]).as_deref(),
+        find_link("~/Documents/code.rs#L23", 5, &[], test_path).as_deref(),
         Some("~/Documents/code.rs")
     );
     assert_eq!(
-        find_link("../code.ts:10:2", 4, &[]).as_deref(),
+        find_link("../code.ts:10:2", 4, &[], test_path).as_deref(),
         Some("../code.ts")
     );
 }

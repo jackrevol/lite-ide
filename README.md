@@ -34,7 +34,9 @@ npm run test:ui
 8. 왼쪽 아래 **Codex 사용량**에는 남은 한도와 초기화권이 표시됩니다. 제목을 누르면 초기화 시각과 가장 가까운 사용 기간을 확인할 수 있습니다. **이번 달 API 환산**은 로컬 Codex 기록에서 응답 ID 중복을 제거하고 기존 앱의 모델별 API 단가로 비용을 추정합니다. 구독 청구 금액과 다를 수 있습니다. **설정**에서 테마, 알림, 음원, 완료 세션 보관 기간, 브라우저와 자동 업데이트를 설정합니다.
 9. 작업 목록과 탭에서 순환 화살표는 연결 중, 초록색 점은 연결됨, 회색 플러그는 연결 끊김을 뜻합니다. 대화가 시작되면 초록색 파형은 작업 중, 노란색 물음표는 질문·승인 대기, 파란색 체크는 작업 완료를 나타냅니다. 보라색 도구는 초기화 실행 중을 뜻합니다. 아이콘에 마우스를 올리면 상태를 확인할 수 있습니다. 완료된 서브 탭은 × 버튼으로, 현재 연결된 대화를 제외한 완료된 메인 세션 탭은 우클릭으로 닫습니다. 탭 메뉴에서 닫은 기록을 다시 표시할 수 있습니다.
 
-터미널에서 작업 폴더 밖에 있는 로컬 문서와 이미지도 경로를 클릭해 열 수 있습니다. 절대 경로, `../`, `~/`, `file://` 링크를 지원합니다. 공백이 있는 경로는 `"../회의 자료.pdf"`처럼 따옴표로 감싸세요. 외부 JavaScript와 Python 파일은 텍스트 편집기로 엽니다.
+터미널에서 Git이 무시하는 작업 폴더 안의 경로도 클릭할 수 있습니다. `build/` 같은 폴더는 Finder나 파일 탐색기에서, `.env.local` 같은 설정 파일은 텍스트 편집기에서 엽니다. 알 수 없는 파일 형식은 폴더에서 위치를 표시합니다. HTML 파일(`.html`, `.htm`)은 터미널 링크와 변경 사항 패널의 **기본 앱으로 열기**에서 OS에 연결된 앱으로 엽니다.
+
+작업 폴더 밖에 있는 로컬 문서와 이미지도 경로를 클릭해 열 수 있습니다. 절대 경로, `../`, `~/`, `file://` 링크를 지원합니다. 공백이 있는 경로는 `"../회의 자료.pdf"`처럼 따옴표로 감싸세요. 외부 JavaScript와 Python 파일은 텍스트 편집기로 엽니다.
 
 ### 서브레포 순서
 
@@ -83,8 +85,8 @@ macOS 앱에는 [libhangul](native/vendor/libhangul/README.md) 동적 라이브�
 
 | 대상 | 빌드 명령 | 설치 파일 |
 | --- | --- | --- |
-| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.22.1-win-x64.exe` |
-| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.22.1-mac-arm64.dmg` |
+| Windows x64 | `npm run package:win` | `release/Lite-IDE-0.22.2-win-x64.exe` |
+| macOS Apple Silicon | `npm run package:mac -- arm64` | `release/Lite-IDE-0.22.2-mac-arm64.dmg` |
 
 Windows 빌드는 MSVC와 NSIS를 사용합니다. 설치 폴더는 `%LOCALAPPDATA%\Programs\Lite IDE Native`이며 기존 Electron 설치 폴더를 유지합니다. macOS에서 Windows로 교차 빌드하려면 `mingw-w64`, `makensis`, Rust의 `x86_64-pc-windows-gnu` 대상이 필요합니다.
 
